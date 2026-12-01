@@ -87,6 +87,21 @@ test('supports legacy artifacts and JSON tool arguments without duplicate legacy
   assert.equal(result.latest[1].content,'modern');
 });
 
+test('user text and fenced examples are preserved instead of becoming artifacts',()=>{
+  const example='<antArtifact identifier="example">Keep this example</antArtifact>';
+  const human={uuid:'human',sender:'human',content:[{type:'text',text:example}]};
+  const result=Core.reconstruct({chat_messages:[human,message('assistant','human',[{type:'text',text:'```html\n'+example+'\n```'}])]});
+  assert.equal(result.latest.length,0);
+  assert.equal(Core.stripLegacy('```html\n'+example+'\n```'),'```html\n'+example+'\n```');
+});
+
+test('fences inside a genuine legacy artifact do not hide a later artifact',()=>{
+  const text='<antArtifact identifier="first" type="text/markdown">```js\ncode\n```</antArtifact>\n<antArtifact identifier="second">second source</antArtifact>';
+  const result=Core.reconstruct({chat_messages:[message('a',null,[{type:'text',text}])]});
+  assert.equal(result.latest.length,2);assert.equal(result.latest[0].content,'```js\ncode\n```');
+  assert.equal(result.latest[1].content,'second source');
+});
+
 test('recognizes structured share response wrappers',()=>{
   const chat={name:'Shared chat',chat_messages:[]};
   assert.equal(Core.conversation({data:{chat_snapshot:chat}}),chat);

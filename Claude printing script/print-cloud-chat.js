@@ -814,14 +814,29 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
     return null;
   }
   function legacy(text) {
-    const commands = [], expression = /<antArtifact\b([^>]*)>([\s\S]*?)<\/antArtifact>/gi;
-    for (const match of string(text).matchAll(expression)) {
+    const source = string(text), commands = [], expression = /<antArtifact\b([^>]*)>([\s\S]*?)<\/antArtifact>/gi;
+    let cursor = 0, fence = null;
+    for (const match of source.matchAll(expression)) {
+      for (const line of source.slice(cursor,match.index).split('\n')) {
+        const marker = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        if (!marker) continue;
+        if (!fence) fence = {character:marker[1][0],length:marker[1].length};
+        else if (marker[1][0]===fence.character && marker[1].length>=fence.length && !marker[2].trim()) fence=null;
+      }
+      if (fence) { cursor=match.index; continue; }
       const attrs = {};
       for (const attr of match[1].matchAll(/([\w:-]+)\s*=\s*(["'])([\s\S]*?)\2/g)) attrs[attr[1]] = attr[3];
       commands.push({command:'create', id:attrs.identifier || attrs.id, title:attrs.title,
-        type:attrs.type, language:attrs.language, content:match[2]});
+        type:attrs.type, language:attrs.language, content:match[2], _start:match.index, _end:match.index+match[0].length});
+      cursor=match.index+match[0].length;
     }
     return commands;
+  }
+
+  function stripLegacy(text) {
+    let result=string(text);
+    for(const match of legacy(text).reverse()) result=result.slice(0,match._start)+result.slice(match._end);
+    return result;
   }
 
   function reconstruct(chat) {
@@ -877,7 +892,7 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
           const input = inputOf(block);
           if (input) apply(input, messageId, bi);
           else { problems.push('An artifact tool call has unreadable input.'); unhandledCommands.push({messageId,block}); }
-        } else if (block.type === 'text') {
+        } else if (block.type === 'text' && !/^(human|user)$/.test(message.sender || message.role)) {
           legacy(block.text).forEach((input, li) => {
             if (!toolIds.has(input.id)) apply(input, messageId, `${bi}-${li}`);
           });
@@ -930,7 +945,7 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
     e.setUint32(12,size,true); e.setUint32(16,offset,true);
     return [...parts,...directory,end];
   }
-  return {record,string,idOf,escape,conversation,selectBranch,reconstruct,kind,isArtifactTool,inputOf,legacy,filename,zip};
+  return {record,string,idOf,escape,conversation,selectBranch,reconstruct,kind,isArtifactTool,inputOf,legacy,stripLegacy,filename,zip};
 })();
   const Markdown = (() => { const self = {};
 /*
@@ -1371,8 +1386,9 @@ return self.ArtifactMD; })();
       const message=api.model.messages[i], id=Core.idOf(message);
       const role=/^(human|user)$/.test(message.sender || message.role)?'user':'assistant';
       const found=cfg.dataSource==='api'?null:byId.get(id) || originals.get(`i:${i}`);
-      const plain=(Array.isArray(message.content)?message.content:[]).filter(block=>block.type==='text')
-        .map(block=>block.text || '').join('\n').replace(/<antArtifact\b[^>]*>[\s\S]*?<\/antArtifact>/gi,'') || message.text || '';
+      const raw=(Array.isArray(message.content)?message.content:[]).filter(block=>block.type==='text')
+        .map(block=>block.text || '').join('\n') || message.text || '';
+      const plain=role==='user' ? raw : Core.stripLegacy(raw);
       const expected=normalize(plain), actual=normalize(found?.node.textContent);
       if(found && (found.kind!==role || (found.messageId && found.messageId!==id) || (!byId.has(id) && expected && actual &&
         !actual.includes(expected.slice(0,120)) && !expected.includes(actual.slice(0,120))))) {
@@ -1400,7 +1416,7 @@ return self.ArtifactMD; })();
     for (const block of blocks) {
       if (!Core.record(block)) continue;
       if (block.type==='text') {
-        const text=Core.string(block.text).replace(/<antArtifact\b[^>]*>[\s\S]*?<\/antArtifact>/gi,'');
+        const text=role==='user' ? Core.string(block.text) : Core.stripLegacy(block.text);
         if (!text) continue;
         if (role==='user') { const p=doc.createElement('div'); p.style.whiteSpace='pre-wrap'; p.textContent=text; body.append(p); }
         else appendMarkdown(body,text);
@@ -1507,9 +1523,10 @@ return self.ArtifactMD; })();
       } else if (config.kind==='react') {
         if (!config.libraries || !config.scripts) throw Error('React rendering libraries or scripts are disabled.');
         await script('https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.9/babel.min.js');
-        const React=await import('https://esm.sh/react@18.3.1');
+        const reactNamespace=await import('https://esm.sh/react@18.3.1');
+        const React=reactNamespace.default || reactNamespace;
         const ReactDOM=await import('https://esm.sh/react-dom@18.3.1/client?external=react');
-        const modules={'react':React,'react-dom/client':ReactDOM};
+        const modules={'react':{...React,...reactNamespace,default:React,__esModule:true},'react-dom/client':ReactDOM};
         const urls={'lucide-react':'https://esm.sh/lucide-react@0.468.0?external=react',
           'recharts':'https://esm.sh/recharts@2.15.0?external=react,react-dom',
           'd3':'https://esm.sh/d3@7.9.0', 'lodash':'https://esm.sh/lodash@4.17.21'};
@@ -1521,7 +1538,7 @@ return self.ArtifactMD; })();
         }
         const module={exports:{}};
         const Component=new Function('require','module','exports','React',code+'\nreturn module.exports.default || (typeof App !== "undefined" ? App : null);')(
-          name=>{if(!modules[name])throw Error('Unsupported React import: '+name);return modules[name]},module,module.exports,React.default);
+          name=>{if(!modules[name])throw Error('Unsupported React import: '+name);return modules[name]},module,module.exports,React);
         if (!Component) throw Error('The React artifact has no default component or App component.');
         if(/className\s*[=:]/.test(config.source)) await script('https://cdn.tailwindcss.com/3.4.17');
         const root=document.createElement('div'); document.body.append(root);

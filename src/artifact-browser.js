@@ -95,8 +95,9 @@
       const message=api.model.messages[i], id=Core.idOf(message);
       const role=/^(human|user)$/.test(message.sender || message.role)?'user':'assistant';
       const found=cfg.dataSource==='api'?null:byId.get(id) || originals.get(`i:${i}`);
-      const plain=(Array.isArray(message.content)?message.content:[]).filter(block=>block.type==='text')
-        .map(block=>block.text || '').join('\n').replace(/<antArtifact\b[^>]*>[\s\S]*?<\/antArtifact>/gi,'') || message.text || '';
+      const raw=(Array.isArray(message.content)?message.content:[]).filter(block=>block.type==='text')
+        .map(block=>block.text || '').join('\n') || message.text || '';
+      const plain=role==='user' ? raw : Core.stripLegacy(raw);
       const expected=normalize(plain), actual=normalize(found?.node.textContent);
       if(found && (found.kind!==role || (found.messageId && found.messageId!==id) || (!byId.has(id) && expected && actual &&
         !actual.includes(expected.slice(0,120)) && !expected.includes(actual.slice(0,120))))) {
@@ -124,7 +125,7 @@
     for (const block of blocks) {
       if (!Core.record(block)) continue;
       if (block.type==='text') {
-        const text=Core.string(block.text).replace(/<antArtifact\b[^>]*>[\s\S]*?<\/antArtifact>/gi,'');
+        const text=role==='user' ? Core.string(block.text) : Core.stripLegacy(block.text);
         if (!text) continue;
         if (role==='user') { const p=doc.createElement('div'); p.style.whiteSpace='pre-wrap'; p.textContent=text; body.append(p); }
         else appendMarkdown(body,text);
@@ -231,9 +232,10 @@
       } else if (config.kind==='react') {
         if (!config.libraries || !config.scripts) throw Error('React rendering libraries or scripts are disabled.');
         await script('https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.9/babel.min.js');
-        const React=await import('https://esm.sh/react@18.3.1');
+        const reactNamespace=await import('https://esm.sh/react@18.3.1');
+        const React=reactNamespace.default || reactNamespace;
         const ReactDOM=await import('https://esm.sh/react-dom@18.3.1/client?external=react');
-        const modules={'react':React,'react-dom/client':ReactDOM};
+        const modules={'react':{...React,...reactNamespace,default:React,__esModule:true},'react-dom/client':ReactDOM};
         const urls={'lucide-react':'https://esm.sh/lucide-react@0.468.0?external=react',
           'recharts':'https://esm.sh/recharts@2.15.0?external=react,react-dom',
           'd3':'https://esm.sh/d3@7.9.0', 'lodash':'https://esm.sh/lodash@4.17.21'};
@@ -245,7 +247,7 @@
         }
         const module={exports:{}};
         const Component=new Function('require','module','exports','React',code+'\nreturn module.exports.default || (typeof App !== "undefined" ? App : null);')(
-          name=>{if(!modules[name])throw Error('Unsupported React import: '+name);return modules[name]},module,module.exports,React.default);
+          name=>{if(!modules[name])throw Error('Unsupported React import: '+name);return modules[name]},module,module.exports,React);
         if (!Component) throw Error('The React artifact has no default component or App component.');
         if(/className\s*[=:]/.test(config.source)) await script('https://cdn.tailwindcss.com/3.4.17');
         const root=document.createElement('div'); document.body.append(root);

@@ -75,14 +75,29 @@ module.exports = function createArtifactCore() {
     return null;
   }
   function legacy(text) {
-    const commands = [], expression = /<antArtifact\b([^>]*)>([\s\S]*?)<\/antArtifact>/gi;
-    for (const match of string(text).matchAll(expression)) {
+    const source = string(text), commands = [], expression = /<antArtifact\b([^>]*)>([\s\S]*?)<\/antArtifact>/gi;
+    let cursor = 0, fence = null;
+    for (const match of source.matchAll(expression)) {
+      for (const line of source.slice(cursor,match.index).split('\n')) {
+        const marker = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        if (!marker) continue;
+        if (!fence) fence = {character:marker[1][0],length:marker[1].length};
+        else if (marker[1][0]===fence.character && marker[1].length>=fence.length && !marker[2].trim()) fence=null;
+      }
+      if (fence) { cursor=match.index; continue; }
       const attrs = {};
       for (const attr of match[1].matchAll(/([\w:-]+)\s*=\s*(["'])([\s\S]*?)\2/g)) attrs[attr[1]] = attr[3];
       commands.push({command:'create', id:attrs.identifier || attrs.id, title:attrs.title,
-        type:attrs.type, language:attrs.language, content:match[2]});
+        type:attrs.type, language:attrs.language, content:match[2], _start:match.index, _end:match.index+match[0].length});
+      cursor=match.index+match[0].length;
     }
     return commands;
+  }
+
+  function stripLegacy(text) {
+    let result=string(text);
+    for(const match of legacy(text).reverse()) result=result.slice(0,match._start)+result.slice(match._end);
+    return result;
   }
 
   function reconstruct(chat) {
@@ -138,7 +153,7 @@ module.exports = function createArtifactCore() {
           const input = inputOf(block);
           if (input) apply(input, messageId, bi);
           else { problems.push('An artifact tool call has unreadable input.'); unhandledCommands.push({messageId,block}); }
-        } else if (block.type === 'text') {
+        } else if (block.type === 'text' && !/^(human|user)$/.test(message.sender || message.role)) {
           legacy(block.text).forEach((input, li) => {
             if (!toolIds.has(input.id)) apply(input, messageId, `${bi}-${li}`);
           });
@@ -191,5 +206,5 @@ module.exports = function createArtifactCore() {
     e.setUint32(12,size,true); e.setUint32(16,offset,true);
     return [...parts,...directory,end];
   }
-  return {record,string,idOf,escape,conversation,selectBranch,reconstruct,kind,isArtifactTool,inputOf,legacy,filename,zip};
+  return {record,string,idOf,escape,conversation,selectBranch,reconstruct,kind,isArtifactTool,inputOf,legacy,stripLegacy,filename,zip};
 };
