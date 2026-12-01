@@ -1616,7 +1616,7 @@ return self.ArtifactMD; })();
         sourceComplete:!artifact.partial,rendered:false,complete:!artifact.partial,errors:artifact.partial?[artifact.reason]:[]};
       results.push(result);
       status(`Preparing artifact ${i+1}/${selected.length}: ${artifact.title}`);
-      if(i>=cfg.maxArtifactPreviews) {result.complete=false;result.errors.push('Artifact preview limit reached.');artifactSource(section,artifact);continue;}
+      if(cfg.artifactMode!=='source' && i>=cfg.maxArtifactPreviews) {result.complete=false;result.errors.push('Artifact preview limit reached.');artifactSource(section,artifact);continue;}
       const target=doc.createElement('div');target.className='cp-artifact-view';section.append(target);
       if(cfg.artifactMode==='source' || artifact.partial) artifactSource(target,artifact);
       else if(artifact.kind==='markdown') {appendMarkdown(target,artifact.content);result.rendered=true;}
@@ -1659,8 +1659,12 @@ return self.ArtifactMD; })();
 
   function captureArtifactPanel(doc,main) {
     const problems=[];
-    const panels=[...document.querySelectorAll('[data-testid="artifacts-panel"],[data-testid="artifact-panel"],[aria-label="Artifact preview"]')]
-      .filter(el=>visible(el) && !el.closest(ROW));
+    const candidates=[...document.querySelectorAll('[data-testid="artifacts-panel"],[data-testid="artifact-panel"],[data-testid="artifact-view"],[data-testid="artifact-preview"],[aria-label*="artifact" i]')];
+    for(const frame of document.querySelectorAll('iframe[src*="claudeusercontent.com"]')) {
+      if(!frame.closest(ROW)) candidates.push(frame.closest('aside,section,[role="region"]') || frame.parentElement);
+    }
+    const panels=[...new Set(candidates)].filter(el=>visible(el) && !el.closest(ROW))
+      .filter(el=>!candidates.some(other=>other!==el && other.contains(el)));
     for(const panel of panels) {
       const section=doc.createElement('section');section.className='cp-artifact-document';
       const h=doc.createElement('h2');h.textContent='Artifact panel (visible snapshot)';section.append(h);
@@ -2025,15 +2029,17 @@ return self.ArtifactMD; })();
     }
     status('Loading CSS, fonts, and images…');
     const timeout = (promise, time) => Promise.race([promise, delay(time)]);
-    const sheets = [...doc.querySelectorAll('link[rel="stylesheet"]')].map(link =>
-      new Promise(resolve => {
-        try { if (link.sheet) return resolve(); } catch (_) {}
-        link.addEventListener('load', resolve, { once: true });
-        link.addEventListener('error', resolve, { once: true });
-      })
-    );
+    const sheetLinks = [...doc.querySelectorAll('link[rel="stylesheet"]')];
+    const sheetErrors = new Set();
+    const sheets = sheetLinks.map(link => new Promise(resolve => {
+      try { if (link.sheet) return resolve(); } catch (_) {}
+      link.addEventListener('load', resolve, { once: true });
+      link.addEventListener('error', () => { sheetErrors.add(link); resolve(); }, { once: true });
+    }));
     await timeout(Promise.allSettled(sheets), 5000);
     await timeout(doc.fonts?.ready || Promise.resolve(), 5000);
+    const pendingStylesheets = sheetLinks.filter(link => !link.sheet && !sheetErrors.has(link)).length;
+    const failedFonts = doc.fonts ? [...doc.fonts].filter(font => font.status === 'error').length : 0;
     assertRunning();
     const frameProblems = cfg.captureArtifacts ? flattenFrames(main, doc, !!api.model?.latest.length) : [];
     const panelProblems = cfg.captureArtifacts && !api.model ? captureArtifactPanel(doc, main) : [];
@@ -2043,6 +2049,7 @@ return self.ArtifactMD; })();
     const layoutRepairs = repairNarrowPrintLayouts(doc, main);
     if (layoutRepairs && cfg.debug) log(`Reflowed ${layoutRepairs} narrow print blocks.`);
     const images = await settleImages(main, cfg, stop.signal);
+    assertRunning();
     const failedImages = images.failed;
     const pendingImages = images.pending;
     const inventoryVerified = !cfg.captureArtifacts || cfg.dataSource === 'dom' || apiVerified;
@@ -2050,6 +2057,7 @@ return self.ArtifactMD; })();
       !frameProblems.length && !panelProblems.length && !api.model?.problems.length &&
       artifactResults.every(result => result.complete));
     const resourcesComplete = !failedImages && !pendingImages &&
+      !sheetErrors.size && !pendingStylesheets && !failedFonts &&
       (!doc.fonts || doc.fonts.status === 'loaded') &&
       !main.querySelector('[data-cp-missing-image]') &&
       artifactResults.every(result => !result.errors.length);
@@ -2061,6 +2069,7 @@ return self.ArtifactMD; })();
       inventoryVerified, dataSource: apiVerified ? 'api-and-dom' : 'dom',
       apiError: api.error || '', captured: originals.size, expected: total || null,
       missing: gaps, pendingExpansions, failedImages, pendingImages,
+      failedStylesheets: sheetErrors.size, pendingStylesheets, failedFonts,
       artifacts: artifactResults, problems: [...frameProblems, ...panelProblems, ...(api.model?.problems || [])],
       options: { ...cfg }
     };
@@ -2192,8 +2201,8 @@ printClaudePDF({
   scan: true,
   retries: 2,
   expand: true,
-  expandDelay: 150,
-  expandWait: 170,
+  expandDelay: 300,
+  expandWait: 1500,
   expandRetries: 3,
   allowPartial: false,
   printAutomatically: true

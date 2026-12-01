@@ -343,7 +343,7 @@
         sourceComplete:!artifact.partial,rendered:false,complete:!artifact.partial,errors:artifact.partial?[artifact.reason]:[]};
       results.push(result);
       status(`Preparing artifact ${i+1}/${selected.length}: ${artifact.title}`);
-      if(i>=cfg.maxArtifactPreviews) {result.complete=false;result.errors.push('Artifact preview limit reached.');artifactSource(section,artifact);continue;}
+      if(cfg.artifactMode!=='source' && i>=cfg.maxArtifactPreviews) {result.complete=false;result.errors.push('Artifact preview limit reached.');artifactSource(section,artifact);continue;}
       const target=doc.createElement('div');target.className='cp-artifact-view';section.append(target);
       if(cfg.artifactMode==='source' || artifact.partial) artifactSource(target,artifact);
       else if(artifact.kind==='markdown') {appendMarkdown(target,artifact.content);result.rendered=true;}
@@ -386,8 +386,12 @@
 
   function captureArtifactPanel(doc,main) {
     const problems=[];
-    const panels=[...document.querySelectorAll('[data-testid="artifacts-panel"],[data-testid="artifact-panel"],[aria-label="Artifact preview"]')]
-      .filter(el=>visible(el) && !el.closest(ROW));
+    const candidates=[...document.querySelectorAll('[data-testid="artifacts-panel"],[data-testid="artifact-panel"],[data-testid="artifact-view"],[data-testid="artifact-preview"],[aria-label*="artifact" i]')];
+    for(const frame of document.querySelectorAll('iframe[src*="claudeusercontent.com"]')) {
+      if(!frame.closest(ROW)) candidates.push(frame.closest('aside,section,[role="region"]') || frame.parentElement);
+    }
+    const panels=[...new Set(candidates)].filter(el=>visible(el) && !el.closest(ROW))
+      .filter(el=>!candidates.some(other=>other!==el && other.contains(el)));
     for(const panel of panels) {
       const section=doc.createElement('section');section.className='cp-artifact-document';
       const h=doc.createElement('h2');h.textContent='Artifact panel (visible snapshot)';section.append(h);

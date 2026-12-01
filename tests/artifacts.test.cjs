@@ -40,6 +40,10 @@ const msg=(content,id='assistant',parent=null,sender='assistant')=>({uuid:id,par
 async function run(messages,{options={},html='',setup,apiStatus=200}={}) {
   const context=await browser.newContext();
   const page=await context.newPage();
+  const diagnostics=[];
+  page.on('console',message=>diagnostics.push(message.text()));
+  page.on('pageerror',error=>diagnostics.push(error.message));
+  page.on('requestfailed',request=>diagnostics.push(request.url()+': '+request.failure()?.errorText));
   const chat={uuid:'test',name:'Artifact test',current_leaf_message_uuid:messages.at(-1)?.uuid,chat_messages:messages};
   await context.route('**/*',async route=>{
     const url=new URL(route.request().url());
@@ -54,7 +58,7 @@ async function run(messages,{options={},html='',setup,apiStatus=200}={}) {
     await page.goto('https://claude.ai/chat/test');
     if(setup) await page.evaluate(setup);
     await page.addScriptTag({content:definition});
-    const popupEvent=page.waitForEvent('popup');
+    const popupEvent=page.waitForEvent('popup').catch(()=>null);
     const result=await page.evaluate(async options=>{
       window.printCalls=0;
       const open=window.open.bind(window);
@@ -65,7 +69,7 @@ async function run(messages,{options={},html='',setup,apiStatus=200}={}) {
     },options);
     const popup=await popupEvent;
     return {context,page,popup,result};
-  } catch(error){await context.close();throw error}
+  } catch(error){await context.close();throw Error(error.message+'\nBrowser diagnostics: '+diagnostics.slice(-15).join('\n'))}
 }
 const row=content=>`<div data-testid="transcript-list"><section data-testid="transcript-row" data-rs-index="0"><div data-reply-scope><div data-testid="assistant-message" aria-posinset="1" aria-setsize="1">${content}</div></div></section></div>`;
 
@@ -84,7 +88,7 @@ test('HTML runs in an isolated origin and its static result is flattened for pri
   const state=await run([msg([artifact(html)])],{options:{artifactSettle:250}});
   try {
     assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));
-    assert.match(await state.popup.locator('.cp-artifact-view').innerText(),/HYDRATED_ARTIFACT/);
+    assert.match(await state.popup.locator('.cp-artifact-view #state').innerText(),/HYDRATED_ARTIFACT/);
     assert.equal(await state.popup.locator('iframe').count(),0);
     assert.equal(await state.popup.locator('.cp-artifact-view img').count(),1);
     assert.equal(await state.popup.evaluate(()=>document.body.dataset.escaped),undefined);
@@ -136,13 +140,13 @@ test('source mode exports React without requiring rendering libraries',async()=>
 test('renders a React component with real locally served Babel and React runtimes',async()=>{
   const state=await run([msg([artifact('import React, {useEffect,useState} from "react"; export default function App(){const [value,setValue]=useState("loading");useEffect(()=>{setValue("REACT_RENDERED_MARKER")},[]);return <main><h1>{value}</h1></main>}','application/vnd.ant.react')])],
     {options:{artifactLibraries:true,artifactWait:15000,artifactSettle:250}});
-  try{assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));assert.match(await state.popup.locator('.cp-artifact-view').innerText(),/REACT_RENDERED_MARKER/)}finally{await state.context.close()}
+  try{assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));assert.match(await state.popup.locator('.cp-artifact-view h1').innerText(),/REACT_RENDERED_MARKER/)}finally{await state.context.close()}
 });
 
 test('renders a Mermaid diagram with the real locally served Mermaid runtime',async()=>{
   const state=await run([msg([artifact('flowchart TD\n  Start --> End','application/vnd.ant.mermaid')])],
     {options:{artifactLibraries:true,artifactWait:15000}});
-  try{assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));assert.equal(await state.popup.locator('.cp-artifact-view svg').count(),1);assert.match(await state.popup.locator('.cp-artifact-view').innerText(),/Start/)}finally{await state.context.close()}
+  try{assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));assert.equal(await state.popup.locator('.cp-artifact-view svg').count(),1);assert.match(await state.popup.locator('.cp-artifact-view svg').textContent(),/Start/)}finally{await state.context.close()}
 });
 
 test('the preview cap reports omitted artifact views as incomplete',async()=>{
@@ -166,7 +170,7 @@ test('an inaccessible panel and unavailable API cannot masquerade as a complete 
 test('DOM-only capture includes a readable side-panel artifact as a static snapshot',async()=>{
   const state=await run([msg([{type:'text',text:'CHAT_BODY'}])],{
     html:row('<p>CHAT_BODY</p>')+'<aside data-testid="artifacts-panel"><iframe srcdoc="&lt;h1&gt;SIDE_PANEL_CONTENT&lt;/h1&gt;"></iframe></aside>',options:{dataSource:'dom'}});
-  try{assert.equal(state.result.complete,true,JSON.stringify(state.result));assert.match(await state.popup.locator('.cp-artifact-document').innerText(),/SIDE_PANEL_CONTENT/);assert.equal(state.result.artifactCoverage,'visible-dom')}finally{await state.context.close()}
+  try{assert.equal(state.result.complete,true,JSON.stringify(state.result));assert.match(await state.popup.locator('.cp-artifact-document h1').innerText(),/SIDE_PANEL_CONTENT/);assert.equal(state.result.artifactCoverage,'visible-dom')}finally{await state.context.close()}
 });
 
 test('readable embedded frames are flattened at their full content height',async()=>{
