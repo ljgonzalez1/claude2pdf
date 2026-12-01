@@ -2316,16 +2316,16 @@ return self.ArtifactMD; })();
 // Run printClaudePDF.help() afterwards to see all supported options.
 // ---------------------------------------------------------------------------
 printClaudePDF({
-  page: "A4",
-  margin: "5mm",
+  page: "Legal",
+  margin: "6mm",
   theme: "light",
   scan: true,
-  retries: 2,
+  retries: 3,
   expand: true,
   expandDelay: 80,
-  expandWait: 100,
+  expandWait: 110,
   expandRetries: 3,
-  allowPartial: false,
+  allowPartial: true,
   printAutomatically: true
 }).catch(error => {
   console.error("[Claude PDF] Export failed:", error);
