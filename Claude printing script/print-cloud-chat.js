@@ -2351,13 +2351,15 @@ return self.ArtifactMD; })();
       if (!printableWidgets.length) { out.print(); return; }
       if (activePrint) throw Error('Close the print dialog or restore the conversation before printing again.');
       activePrint = prepareLiveWidgetPrint(out, main, printableWidgets, cfg, () => { activePrint = null; });
+      const prepared = activePrint;
       try {
         await tick(); assertRunning();
-        if (printableWidgets.some(widget => !widget.frame.isConnected || !activePrint.root.contains(widget.frame))) {
+        if (activePrint !== prepared) return; // A manual restoration cancelled preparation.
+        if (printableWidgets.some(widget => !widget.frame.isConnected || !prepared.root.contains(widget.frame))) {
           throw Error('An interactive widget was unloaded while preparing its print layout. Re-export from the conversation.');
         }
         window.focus(); window.print();
-      } catch (error) { activePrint?.restore(); throw error; }
+      } catch (error) { prepared.restore(); throw error; }
     };
     const toolbar = doc.createElement('nav'); toolbar.className = 'cp-toolbar';
     const printButton = doc.createElement('button');
