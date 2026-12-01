@@ -9,6 +9,7 @@ const Core=require('../src/artifact-core.cjs')();
 const message=(id,parent,content,index=0)=>({uuid:id,parent_message_uuid:parent,sender:'assistant',content,index});
 const command=input=>({type:'tool_use',name:'artifacts',input});
 const create=(content='first',extra={})=>command({command:'create',id:'report',title:'Report',type:'text/markdown',content,...extra});
+const svg=fs.readFileSync(path.join(__dirname,'fixtures/visualize-sorting-network.svg'),'utf8');
 
 test('selects the active branch before replaying artifact commands',()=>{
   const chat={current_leaf_message_uuid:'chosen',chat_messages:[
@@ -114,6 +115,54 @@ test('classifies artifact types and creates safe source filenames',()=>{
   assert.equal(Core.kind('application/vnd.ant.code','tsx'),'react');
   const filename=Core.filename({title:'../../Informe: año',id:'a/b',version:2,kind:'markdown'});
   assert.ok(!/[\\/:]/.test(filename));assert.ok(filename.endsWith('-v2.md'));
+});
+
+test('recovers visualize SVG inputs without a legacy artifact command',()=>{
+  for(const [name,key,titleKey] of [['visualize','svg','title'],['mcp__diagrams__visualize','svg_code','name'],['visualizer.visualise','html_code','title']]) {
+    const block={type:'tool_use',id:'call',name,input:{[titleKey]:'Red ordenamiento 5 elementos',[key]:svg}};
+    const result=Core.reconstruct({chat_messages:[message('a',null,[block])]});
+    assert.equal(result.latest.length,1);assert.equal(result.latest[0].content,svg);
+    assert.equal(result.latest[0].kind,'svg');assert.equal(result.latest[0].visualization,true);
+    assert.equal(result.latest[0].title,'Red ordenamiento 5 elementos');assert.deepEqual(result.problems,[]);
+  }
+});
+
+test('recovers MCP visualization arguments and matching structured or resource results',()=>{
+  const block={type:'mcp_tool_use',id:'call',name:'mcp__visualize',arguments:JSON.stringify({title:'Diagram'})};
+  for(const output of [
+    {structuredContent:{svg}},
+    {content:[{type:'text',text:JSON.stringify({svg})}]},
+    {content:[{type:'resource',resource:{mimeType:'image/svg+xml',text:svg}}]}
+  ]) {
+    const result=Core.reconstruct({chat_messages:[message('a',null,[block]),
+      message('b','a',[{type:'mcp_tool_result',tool_use_id:'call',...output}])]});
+    assert.equal(result.latest.length,1);assert.equal(result.latest[0].content,svg);
+    assert.equal(result.latest[0].messageId,'a');assert.deepEqual(result.problems,[]);
+  }
+});
+
+test('a visualize input and its matching result produce a single source version',()=>{
+  const result=Core.reconstruct({chat_messages:[message('a',null,[
+    {type:'tool_use',name:'visualize',id:'call',input:{html_code:svg}},
+    {type:'tool_result',tool_use_id:'call',structuredContent:{svg}}
+  ])]});
+  assert.equal(result.versions.length,1);assert.equal(result.latest[0].content,svg);
+});
+
+test('unknown visualization source is retained and marked incomplete',()=>{
+  const block={type:'tool_use',name:'visualize',id:'call',input:{title:'Diagram',url:'https://example.invalid/diagram'}};
+  const result=Core.reconstruct({chat_messages:[message('a',null,[block])]});
+  assert.equal(result.latest.length,0);assert.equal(result.problems.length,1);
+  assert.deepEqual(result.unhandledCommands[0].block,block);
+});
+
+test('quoted SVG and unrelated tools are not treated as visualize calls',()=>{
+  const result=Core.reconstruct({chat_messages:[message('a',null,[
+    {type:'text',text:'```svg\n'+svg+'\n```'},
+    {type:'tool_use',name:'web_search',input:{svg}},
+    {type:'tool_result',tool_use_id:'unrelated',content:[{type:'text',text:svg}]}
+  ])]});
+  assert.equal(result.latest.length,0);assert.deepEqual(result.problems,[]);
 });
 
 test('source ZIP is readable by Python zipfile and preserves Unicode and empty content',()=>{
