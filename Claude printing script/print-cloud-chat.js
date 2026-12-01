@@ -2239,7 +2239,7 @@ printClaudePDF({
   retries: 2,
   expand: true,
   expandDelay: 300,
-  expandWait: 1500,
+  expandWait: 150,
   expandRetries: 3,
   allowPartial: false,
   printAutomatically: true
