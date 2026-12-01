@@ -58,7 +58,9 @@ async function run(messages,{options={},html='',setup,apiStatus=200,csp=''}={}) 
   try {
     await page.goto('https://claude.ai/chat/test');
     if(setup) await page.evaluate(setup);
-    await page.addScriptTag({content:definition});
+    // Match execution from DevTools Console; injecting an unnonced script tag
+    // would itself be blocked by the inherited-CSP fixture before export starts.
+    await page.evaluate(definition);
     const popupEvent=page.waitForEvent('popup').catch(()=>null);
     const result=await page.evaluate(async options=>{
       window.printCalls=0;
