@@ -1,0 +1,188 @@
+'use strict';
+const {test,before,after}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {spawnSync}=require('node:child_process');
+const {chromium}=require('playwright');
+const {buildSync}=require('esbuild');
+const source=fs.readFileSync(path.join(__dirname,'../Claude printing script/print-cloud-chat.js'),'utf8');
+const definition=source.slice(0,source.lastIndexOf('\nprintClaudePDF({'));
+const modules=new Map();
+function library(url) {
+  if(url.hostname==='cdn.jsdelivr.net' && url.pathname==='/npm/@babel/standalone@7.26.9/babel.min.js') {
+    return fs.readFileSync(require.resolve('@babel/standalone/babel.min.js'),'utf8');
+  }
+  if(url.hostname==='cdn.jsdelivr.net' && url.pathname.startsWith('/npm/mermaid@11.4.1/dist/')) {
+    const dist=path.dirname(require.resolve('mermaid'));
+    const file=path.resolve(dist,url.pathname.slice('/npm/mermaid@11.4.1/dist/'.length));
+    if(file.startsWith(dist+path.sep) && fs.existsSync(file)) return fs.readFileSync(file,'utf8');
+  }
+  if(url.hostname==='esm.sh' && (url.pathname==='/react@18.3.1' || url.pathname==='/react-dom@18.3.1/client')) {
+    if(!modules.has(url.pathname)) {
+      const isReact=url.pathname.startsWith('/react@');
+      const entry=require.resolve(isReact?'react':'react-dom/client');
+      const code=isReact ? `export * from ${JSON.stringify(entry)};export {default} from ${JSON.stringify(entry)};`
+        : `import dom from ${JSON.stringify(entry)};export const createRoot=dom.createRoot;export const hydrateRoot=dom.hydrateRoot;`;
+      modules.set(url.pathname,buildSync({stdin:{contents:code,resolveDir:path.dirname(entry)},bundle:true,write:false,
+        format:'esm',platform:'browser',external:isReact?[]:['react'],define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text);
+    }
+    return modules.get(url.pathname);
+  }
+  return null;
+}
+let browser;
+before(async()=>{browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']})});
+after(async()=>{await browser?.close()});
+
+const artifact=(content,type='text/html',id='document')=>({type:'tool_use',name:'artifacts',input:{command:'create',id,title:'Artifact document',type,content}});
+const msg=(content,id='assistant',parent=null,sender='assistant')=>({uuid:id,parent_message_uuid:parent,sender,content});
+async function run(messages,{options={},html='',setup,apiStatus=200}={}) {
+  const context=await browser.newContext();
+  const page=await context.newPage();
+  const chat={uuid:'test',name:'Artifact test',current_leaf_message_uuid:messages.at(-1)?.uuid,chat_messages:messages};
+  await context.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname==='/chat/test') return route.fulfill({contentType:'text/html',body:`<!doctype html><html><head><title>Test chat</title></head><body>${html}</body></html>`});
+    if(url.pathname==='/api/organizations') return route.fulfill({json:[{uuid:'org'}]});
+    if(url.pathname.startsWith('/api/organizations/org/chat_conversations/')) return route.fulfill({status:apiStatus,json:chat});
+    const code=library(url);
+    if(code!==null) return route.fulfill({contentType:'application/javascript',headers:{'access-control-allow-origin':'*'},body:code});
+    return route.abort();
+  });
+  try {
+    await page.goto('https://claude.ai/chat/test');
+    if(setup) await page.evaluate(setup);
+    await page.addScriptTag({content:definition});
+    const popupEvent=page.waitForEvent('popup');
+    const result=await page.evaluate(async options=>{
+      window.printCalls=0;
+      const open=window.open.bind(window);
+      window.open=(...args)=>{const output=open(...args);output.print=()=>{window.printCalls++};output.focus=()=>{};return output};
+      const {window:output,downloadArtifacts,...result}=await printClaudePDF({dataSource:'api',scan:false,expand:false,copySiteStyles:false,
+        artifactLibraries:false,artifactWait:4000,artifactSettle:100,imageWait:1000,printAutomatically:true,...options});
+      return {...result,printed:window.printCalls};
+    },options);
+    const popup=await popupEvent;
+    return {context,page,popup,result};
+  } catch(error){await context.close();throw error}
+}
+const row=content=>`<div data-testid="transcript-list"><section data-testid="transcript-row" data-rs-index="0"><div data-reply-scope><div data-testid="assistant-message" aria-posinset="1" aria-setsize="1">${content}</div></div></section></div>`;
+
+test('API recovery exports a chat and artifact with no transcript DOM mounted',async()=>{
+  const state=await run([msg([artifact('# Recovered document\n\n| A | B |\n|---|---|\n| x | y |','text/markdown')])]);
+  try {
+    assert.equal(state.result.complete,true);assert.equal(state.result.artifactsComplete,true);
+    assert.equal(state.result.inventoryVerified,true);assert.equal(state.result.printed,1);
+    assert.match(await state.popup.locator('.cp-artifacts').innerText(),/Recovered document/);
+    assert.equal(await state.popup.locator('.cp-artifacts table').count(),1);
+  } finally{await state.context.close()}
+});
+
+test('HTML runs in an isolated origin and its static result is flattened for printing',async()=>{
+  const html='<html><body><p id="state">loading</p><canvas width="40" height="20"></canvas><script>try{parent.document.body.dataset.escaped="yes"}catch(e){};document.querySelector("canvas").getContext("2d").fillRect(0,0,20,20);setTimeout(()=>{document.getElementById("state").textContent="HYDRATED_ARTIFACT"},150)</script></body></html>';
+  const state=await run([msg([artifact(html)])],{options:{artifactSettle:250}});
+  try {
+    assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));
+    assert.match(await state.popup.locator('.cp-artifact-view').innerText(),/HYDRATED_ARTIFACT/);
+    assert.equal(await state.popup.locator('iframe').count(),0);
+    assert.equal(await state.popup.locator('.cp-artifact-view img').count(),1);
+    assert.equal(await state.popup.evaluate(()=>document.body.dataset.escaped),undefined);
+    assert.equal(await state.page.evaluate(()=>document.body.dataset.escaped),undefined);
+  } finally{await state.context.close()}
+});
+
+test('a long HTML artifact reaches the last PDF page without iframe clipping',async()=>{
+  const paragraphs=Array.from({length:140},(_,i)=>`<p>Artifact paragraph ${i}</p>`).join('');
+  const state=await run([msg([artifact(`<html><body><h1>ARTIFACT_START_MARKER</h1>${paragraphs}<p>ARTIFACT_END_MARKER</p></body></html>`)])]);
+  try {
+    assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));
+    const pdf=await state.popup.pdf({preferCSSPageSize:true,printBackground:true});
+    const text=spawnSync('pdftotext',['-','-'],{input:pdf});
+    assert.equal(text.status,0,text.stderr?.toString());
+    assert.match(text.stdout.toString(),/ARTIFACT_START_MARKER/);
+    assert.match(text.stdout.toString(),/ARTIFACT_END_MARKER/);
+    assert.ok(text.stdout.toString().split('\f').length>3);
+  } finally{await state.context.close()}
+});
+
+test('SVG artifacts keep a vector element in the print view',async()=>{
+  const state=await run([msg([artifact('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="red"/><text x="10" y="30">VECTOR_LABEL</text></svg>','image/svg+xml')])]);
+  try {
+    assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));
+    assert.equal(await state.popup.locator('.cp-artifact-view svg').count(),1);
+    assert.equal(await state.popup.locator('.cp-artifact-view canvas').count(),0);
+  } finally{await state.context.close()}
+});
+
+test('unrenderable React and Mermaid retain source and block automatic printing',async()=>{
+  for(const [type,content] of [['application/vnd.ant.react','export default function App(){return <div>REACT_SOURCE</div>}'],['application/vnd.ant.mermaid','graph TD; A-->B']]) {
+    const state=await run([msg([artifact(content,type)])]);
+    try {
+      assert.equal(state.result.complete,false);assert.equal(state.result.printed,0);
+      assert.equal(state.result.artifacts[0].sourceComplete,true);
+      assert.match(await state.popup.locator('.cp-artifact-source').innerText(),type.includes('react')?/REACT_SOURCE/:/graph TD/);
+      await state.popup.emulateMedia({media:'print'});
+      assert.equal(await state.popup.locator('.cp-persistent-warning').first().isVisible(),true);
+    } finally{await state.context.close()}
+  }
+});
+
+test('source mode exports React without requiring rendering libraries',async()=>{
+  const state=await run([msg([artifact('export default function App() { return <div>Source</div> }','application/vnd.ant.react')])],{options:{artifactMode:'source'}});
+  try{assert.equal(state.result.complete,true);assert.equal(state.result.printed,1)}finally{await state.context.close()}
+});
+
+test('renders a React component with real locally served Babel and React runtimes',async()=>{
+  const state=await run([msg([artifact('import React, {useEffect,useState} from "react"; export default function App(){const [value,setValue]=useState("loading");useEffect(()=>{setValue("REACT_RENDERED_MARKER")},[]);return <main><h1>{value}</h1></main>}','application/vnd.ant.react')])],
+    {options:{artifactLibraries:true,artifactWait:15000,artifactSettle:250}});
+  try{assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));assert.match(await state.popup.locator('.cp-artifact-view').innerText(),/REACT_RENDERED_MARKER/)}finally{await state.context.close()}
+});
+
+test('renders a Mermaid diagram with the real locally served Mermaid runtime',async()=>{
+  const state=await run([msg([artifact('flowchart TD\n  Start --> End','application/vnd.ant.mermaid')])],
+    {options:{artifactLibraries:true,artifactWait:15000}});
+  try{assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));assert.equal(await state.popup.locator('.cp-artifact-view svg').count(),1);assert.match(await state.popup.locator('.cp-artifact-view').innerText(),/Start/)}finally{await state.context.close()}
+});
+
+test('the preview cap reports omitted artifact views as incomplete',async()=>{
+  const state=await run([msg([artifact('# One','text/markdown','one'),artifact('# Two','text/markdown','two')])],{options:{maxArtifactPreviews:1}});
+  try{assert.equal(state.result.complete,false);assert.equal(state.result.printed,0);assert.equal(state.result.artifacts.length,2)}finally{await state.context.close()}
+});
+
+test('failed conversation images block a complete automatic export',async()=>{
+  const message=msg([{type:'image',file_uuid:'file'}]);message.files=[{file_uuid:'file',file_name:'broken.png',preview_url:'/broken.png'}];
+  const state=await run([message]);
+  try{assert.equal(state.result.resourcesComplete,false);assert.equal(state.result.failedImages,1);assert.equal(state.result.printed,0)}finally{await state.context.close()}
+});
+
+test('an inaccessible panel and unavailable API cannot masquerade as a complete export',async()=>{
+  const state=await run([msg([{type:'text',text:'CHAT_BODY'}])],{apiStatus:503,
+    html:row('<p>CHAT_BODY</p>')+'<aside data-testid="artifacts-panel"><iframe sandbox srcdoc="&lt;p&gt;HIDDEN_ARTIFACT&lt;/p&gt;"></iframe></aside>',
+    options:{dataSource:'auto'}});
+  try{assert.equal(state.result.messagesComplete,true);assert.equal(state.result.artifactsComplete,false);assert.equal(state.result.printed,0)}finally{await state.context.close()}
+});
+
+test('DOM-only capture includes a readable side-panel artifact as a static snapshot',async()=>{
+  const state=await run([msg([{type:'text',text:'CHAT_BODY'}])],{
+    html:row('<p>CHAT_BODY</p>')+'<aside data-testid="artifacts-panel"><iframe srcdoc="&lt;h1&gt;SIDE_PANEL_CONTENT&lt;/h1&gt;"></iframe></aside>',options:{dataSource:'dom'}});
+  try{assert.equal(state.result.complete,true,JSON.stringify(state.result));assert.match(await state.popup.locator('.cp-artifact-document').innerText(),/SIDE_PANEL_CONTENT/);assert.equal(state.result.artifactCoverage,'visible-dom')}finally{await state.context.close()}
+});
+
+test('readable embedded frames are flattened at their full content height',async()=>{
+  const state=await run([msg([{type:'text',text:'CHAT_BODY'}])],{
+    html:row('<p>CHAT_BODY</p><iframe style="height:50px" srcdoc="&lt;p&gt;FIRST&lt;/p&gt;&lt;div style=height:1600px&gt;&lt;/div&gt;&lt;p&gt;LAST_EMBEDDED_MARKER&lt;/p&gt;"></iframe>'),options:{dataSource:'dom'}});
+  try {
+    assert.equal(state.result.complete,true,JSON.stringify(state.result));
+    assert.equal(await state.popup.locator('iframe').count(),0);
+    const pdf=await state.popup.pdf({preferCSSPageSize:true});
+    const text=spawnSync('pdftotext',['-','-'],{input:pdf});assert.equal(text.status,0,text.stderr?.toString());
+    assert.match(text.stdout.toString(),/LAST_EMBEDDED_MARKER/);
+  }finally{await state.context.close()}
+});
+
+test('cancel remains available during isolated artifact rendering',async()=>{
+  const state=await run([msg([artifact('<html><body><img src="https://blocked.example/image.png"></body></html>')])],{
+    setup:()=>{setTimeout(()=>window.cancelClaudePDF?.(),100)},options:{artifactWait:2000}});
+  try{assert.equal(state.result.canceled,true)}finally{await state.context.close()}
+});

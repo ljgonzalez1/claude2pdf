@@ -1,0 +1,102 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const {spawnSync}=require('node:child_process');
+const Core=require('../src/artifact-core.cjs')();
+const message=(id,parent,content,index=0)=>({uuid:id,parent_message_uuid:parent,sender:'assistant',content,index});
+const command=input=>({type:'tool_use',name:'artifacts',input});
+const create=(content='first',extra={})=>command({command:'create',id:'report',title:'Report',type:'text/markdown',content,...extra});
+
+test('selects the active branch before replaying artifact commands',()=>{
+  const chat={current_leaf_message_uuid:'chosen',chat_messages:[
+    message('root',null,[create()]),
+    message('discarded','root',[command({command:'rewrite',id:'report',content:'WRONG BRANCH'})],1),
+    message('chosen','root',[command({command:'update',id:'report',old_str:'first',new_str:'correct'})],2)]};
+  const result=Core.reconstruct(chat);
+  assert.equal(result.branchComplete,true);assert.equal(result.latest[0].content,'correct');
+  assert.deepEqual(result.messages.map(x=>x.uuid),['root','chosen']);
+});
+
+test('replays create, edits, deletion and rewrite as immutable versions',()=>{
+  const result=Core.reconstruct({chat_messages:[message('a',null,[create('one two')]),
+    message('b','a',[command({command:'update',id:'report',old_str:'two',new_str:'three'})]),
+    message('c','b',[command({command:'update',id:'report',old_str:'one ',new_str:''})]),
+    message('d','c',[command({command:'rewrite',id:'report',content:'final'})])]});
+  assert.deepEqual(result.versions.map(x=>x.content),['one two','one three','three','final']);
+  assert.deepEqual(result.versions.map(x=>x.version),[1,2,3,4]);
+  assert.equal(result.latest[0].title,'Report');
+});
+
+test('retains an unapplied edit and never presents it as the entire source',()=>{
+  const result=Core.reconstruct({chat_messages:[message('a',null,[command({command:'update',id:'missing',old_str:'a',new_str:'partial fragment'})])]});
+  assert.equal(result.latest[0].partial,true);assert.equal(result.latest[0].content,'');
+  assert.equal(result.latest[0].unappliedEdit.new_str,'partial fragment');
+});
+
+test('rejects ambiguous replacements unless replace_all is explicit',()=>{
+  for(const replace_all of [false,true]) {
+    const result=Core.reconstruct({chat_messages:[message('a',null,[create('x x')]),
+      message('b','a',[command({command:'update',id:'report',old_str:'x',new_str:'y',replace_all})])]});
+    assert.equal(result.latest[0].partial,!replace_all);
+    assert.equal(result.latest[0].content,replace_all?'y y':'x x');
+  }
+});
+
+test('a full rewrite recovers from a failed edit without altering earlier versions',()=>{
+  const result=Core.reconstruct({chat_messages:[message('a',null,[create('base')]),
+    message('b','a',[command({command:'update',id:'report',old_str:'missing',new_str:'fragment'})]),
+    message('c','b',[command({command:'rewrite',id:'report',content:'recovered'})])]});
+  assert.equal(result.versions[1].partial,true);assert.equal(result.latest[0].partial,false);
+  assert.equal(result.latest[0].content,'recovered');
+});
+
+test('fails closed for missing branch parents, cycles and ambiguous leaves',()=>{
+  for(const chat of [
+    {current_leaf_message_uuid:'a',chat_messages:[message('a','missing',[])]},
+    {current_leaf_message_uuid:'b',chat_messages:[{uuid:'a',sender:'human'},{uuid:'b',sender:'assistant'}]},
+    {current_leaf_message_uuid:'a',chat_messages:[message('a','b',[]),message('b','a',[])]},
+    {chat_messages:[message('a',null,[]),message('b','a',[]),message('c','a',[])]}
+  ]) assert.equal(Core.reconstruct(chat).branchComplete,false);
+});
+
+test('supports legacy artifacts and JSON tool arguments without duplicate legacy copies',()=>{
+  const result=Core.reconstruct({chat_messages:[{uuid:'a',sender:'assistant',content:[
+    {type:'text',text:'<antArtifact identifier="legacy" title="Diagram" type="image/svg+xml"><svg><text>hi</text></svg></antArtifact>'},
+    {type:'tool_use',name:'artifacts',input:JSON.stringify({command:'create',id:'modern',content:'modern'})},
+    {type:'text',text:'<antArtifact identifier="modern">duplicate</antArtifact>'}
+  ]}]});
+  assert.equal(result.latest.length,2);assert.equal(result.latest[0].kind,'svg');
+  assert.equal(result.latest[1].content,'modern');
+});
+
+test('recognizes structured share response wrappers',()=>{
+  const chat={name:'Shared chat',chat_messages:[]};
+  assert.equal(Core.conversation({data:{chat_snapshot:chat}}),chat);
+  assert.equal(Core.conversation({unknown:'no messages'}),null);
+});
+
+test('classifies artifact types and creates safe source filenames',()=>{
+  assert.equal(Core.kind('application/vnd.ant.react'),'react');
+  assert.equal(Core.kind('application/vnd.ant.mermaid'),'mermaid');
+  assert.equal(Core.kind('application/vnd.ant.code','tsx'),'react');
+  const filename=Core.filename({title:'../../Informe: año',id:'a/b',version:2,kind:'markdown'});
+  assert.ok(!/[\\/:]/.test(filename));assert.ok(filename.endsWith('-v2.md'));
+});
+
+test('source ZIP is readable by Python zipfile and preserves Unicode and empty content',()=>{
+  const parts=Core.zip([{name:'artifacts/añó.svg',content:'<svg>✓</svg>'},{name:'empty.txt',content:''}]);
+  const result=spawnSync('python3',['-c','import io,sys,zipfile,json; z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())); print(json.dumps({n:z.read(n).decode() for n in z.namelist()}))'],{input:Buffer.concat(parts.map(x=>Buffer.from(x))),encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout),{'artifacts/añó.svg':'<svg>✓</svg>','empty.txt':''});
+});
+
+test('vendored Markdown preserves tables, nested lists, code and escapes raw HTML',()=>{
+  const context=vm.createContext({self:{}});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../vendor/artifact-markdown.js'),'utf8'),context);
+  const html=context.self.ArtifactMD.render('# Title\n\n| A | B |\n|---|---|\n| x | y |\n\n- outer\n  - inner\n\n```js\nconst x = "<script>";\n```\n\n<script>alert(1)</script>');
+  assert.match(html,/<table>/);assert.match(html,/<h1/);assert.match(html,/<ul>/);
+  assert.match(html,/&lt;script&gt;/);assert.doesNotMatch(html,/<script>/);
+});
