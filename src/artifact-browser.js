@@ -199,6 +199,13 @@
     copy.querySelectorAll('script,style,noscript,iframe,object,embed,base,meta,link').forEach(el=>el.remove());
     copy.querySelectorAll('*').forEach(el=>{ for (const attr of [...el.attributes]) if (attr.name.toLowerCase().startsWith('on')) el.removeAttribute(attr.name); });
     copy.style.width='100%'; copy.style.height='auto'; copy.style.maxHeight='none'; copy.style.margin='0'; copy.style.overflow='visible';
+    let background='rgba(0, 0, 0, 0)';
+    for(let ancestor=root;ancestor;ancestor=ancestor.parentElement) {
+      background=view.getComputedStyle(ancestor).backgroundColor;
+      if(background!=='transparent' && !/^rgba\([^)]*,\s*0\)$/.test(background)) break;
+    }
+    if(background==='transparent' || /^rgba\([^)]*,\s*0\)$/.test(background)) background='#ffffff';
+    copy.style.backgroundColor=background;
     const wrapper=doc.createElement('div'); wrapper.style.cssText=copy.style.cssText;
     while(copy.firstChild) wrapper.append(copy.firstChild);
     return {html:wrapper.outerHTML, errors, text:root.textContent || ''};
@@ -213,7 +220,7 @@
     if(config.scriptsOmitted) errors.push('Artifact scripts were disabled; the rendered view may be incomplete.');
     addEventListener('error',event=>errors.push(event.message || 'An artifact resource failed.'),true);
     addEventListener('unhandledrejection',event=>errors.push(String(event.reason?.message || event.reason || 'Artifact promise rejected.')));
-    const script=url=>new Promise((resolve,reject)=>{const el=document.createElement('script');el.src=url;el.onload=resolve;el.onerror=()=>reject(Error('Could not load an artifact rendering library.'));document.head.append(el);});
+    const script=url=>new Promise((resolve,reject)=>{const el=document.createElement('script');if(config.nonce)el.nonce=config.nonce;el.src=url;el.onload=resolve;el.onerror=()=>reject(Error('Could not load an artifact rendering library.'));document.head.append(el);});
     try {
       if (config.kind==='mermaid') {
         if (!config.libraries) throw Error('Mermaid rendering libraries are disabled.');
@@ -272,8 +279,9 @@
   }
 
   function sandboxHTML(artifact,cfg,token) {
+    const nonce=[...document.querySelectorAll('script[nonce]')].map(script=>script.nonce).find(Boolean) || '';
     const config={token,source:artifact.content,kind:artifact.kind,libraries:cfg.artifactLibraries,
-      scripts:cfg.artifactScripts,light:cfg.light,wait:cfg.artifactWait,settle:cfg.artifactSettle};
+      scripts:cfg.artifactScripts,light:cfg.light,wait:cfg.artifactWait,settle:cfg.artifactSettle,nonce};
     const js=value=>JSON.stringify(value).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
     const parsed=new DOMParser().parseFromString(artifact.kind==='html' ? artifact.content : '<!doctype html><html><head></head><body></body></html>','text/html');
     parsed.querySelectorAll('base,meta[http-equiv],iframe,object,embed').forEach(el=>el.remove());
@@ -296,6 +304,7 @@
     const boot=parsed.createElement('script');
     boot.textContent=`(${artifactSandbox.toString()})(${js(config)},${snapshotDocument.toString()});`;
     parsed.body.append(boot);
+    if(nonce) parsed.querySelectorAll('script,style').forEach(element=>element.setAttribute('nonce',nonce));
     return '<!doctype html>\n'+parsed.documentElement.outerHTML;
   }
 
@@ -327,7 +336,9 @@
   function artifactSource(target,artifact) {
     const doc=target.ownerDocument, pre=doc.createElement('pre'), code=doc.createElement('code');
     pre.className='cp-artifact-source'; code.textContent=artifact.content; pre.append(code); target.append(pre);
-    if(artifact.unappliedEdit) {const edit=doc.createElement('pre');edit.textContent=JSON.stringify(artifact.unappliedEdit,null,2);target.append(edit)}
+    if(artifact.unappliedEdits?.length || artifact.unappliedEdit) {
+      const edit=doc.createElement('pre');edit.textContent=JSON.stringify(artifact.unappliedEdits?.length ? artifact.unappliedEdits : artifact.unappliedEdit,null,2);target.append(edit);
+    }
   }
 
   async function renderArtifacts(doc,main,model,cfg,signal,status) {
@@ -438,7 +449,7 @@
       used.add(name.toLowerCase());return {name:`artifacts/${name}`,content:artifact.content};
     });
     entries.push({name:'manifest.json',content:JSON.stringify({schema:'claude2pdf-artifacts-v1',title,
-      sourceUrl:location.href,artifacts,report},null,2)});
+      sourceUrl:location.href,artifacts,unhandledCommands:model?.unhandledCommands || [],report},null,2)});
     const blob=new Blob(Core.zip(entries),{type:'application/zip'}), url=URL.createObjectURL(blob);
     const link=out.document.createElement('a');link.href=url;link.download=(title.replace(/[\\/:*?"<>|]/g,'_').slice(0,100) || 'conversation')+'-artifacts.zip';link.click();
     setTimeout(()=>URL.revokeObjectURL(url),60000);

@@ -53,6 +53,21 @@ test('a full rewrite recovers from a failed edit without altering earlier versio
   assert.equal(result.latest[0].content,'recovered');
 });
 
+test('later edits retain earlier unapplied patches in the latest source manifest',()=>{
+  const result=Core.reconstruct({chat_messages:[message('a',null,[create('base')]),
+    message('b','a',[command({command:'update',id:'report',old_str:'missing',new_str:'lost fragment'})]),
+    message('c','b',[command({command:'update',id:'report',old_str:'base',new_str:'changed'})])]});
+  assert.equal(result.latest[0].partial,true);
+  assert.equal(result.latest[0].unappliedEdits[0].new_str,'lost fragment');
+  assert.equal(result.latest[0].content,'changed');
+});
+
+test('unknown artifact commands remain available for source recovery',()=>{
+  const input={command:'future-command',id:'future',content:'RAW_SOURCE'};
+  const result=Core.reconstruct({chat_messages:[message('a',null,[command(input)])]});
+  assert.equal(result.problems.length,1);assert.deepEqual(result.unhandledCommands[0].input,input);
+});
+
 test('fails closed for missing branch parents, cycles and ambiguous leaves',()=>{
   for(const chat of [
     {current_leaf_message_uuid:'a',chat_messages:[message('a','missing',[])]},
@@ -65,7 +80,7 @@ test('fails closed for missing branch parents, cycles and ambiguous leaves',()=>
 test('supports legacy artifacts and JSON tool arguments without duplicate legacy copies',()=>{
   const result=Core.reconstruct({chat_messages:[{uuid:'a',sender:'assistant',content:[
     {type:'text',text:'<antArtifact identifier="legacy" title="Diagram" type="image/svg+xml"><svg><text>hi</text></svg></antArtifact>'},
-    {type:'tool_use',name:'artifacts',input:JSON.stringify({command:'create',id:'modern',content:'modern'})},
+    {type:'tool_use',name:'artifacts',input:JSON.stringify({command:'create',identifier:'modern',content:'modern'})},
     {type:'text',text:'<antArtifact identifier="modern">duplicate</antArtifact>'}
   ]}]});
   assert.equal(result.latest.length,2);assert.equal(result.latest[0].kind,'svg');

@@ -80,14 +80,14 @@
     expandWait: { accepted: 'integer 0..60000 (milliseconds)', test: integer(0, 60000), meaning: 'Wait for this much DOM quiet before looking for more nested controls or capturing a message.' },
     expandRetries: { accepted: 'integer 0..10', test: integer(0, 10), meaning: 'Additional attempts per control if a click produces no expansion progress.' },
     maxExpansionClicks: { accepted: 'integer 0..100000', test: integer(0, 100000), meaning: 'Maximum total expansion clicks.' },
-    captureArtifacts: { accepted: 'true | false', test: boolean, meaning: 'Preserve accessible embedded artifact DOM in its current state; no screen-sharing permissions.' },
+    captureArtifacts: { accepted: 'true | false', test: boolean, meaning: 'Recover versioned artifact sources and accessible rendered state; no screen-sharing permissions.' },
     artifactWait: { accepted: 'integer 0..60000 (milliseconds)', test: integer(0, 60000), meaning: 'Maximum time per isolated artifact renderer; a timeout is reported as incomplete.' },
     artifactSettle: { accepted: 'integer 0..10000 (milliseconds)', test: integer(0,10000), meaning: 'Required DOM quiet after artifact fonts and images load.' },
     artifactVersions: { accepted: '"latest" | "all"', test: v=>['latest','all'].includes(v), meaning: 'Print and archive the latest artifact versions or every reconstructed version.' },
     artifactMode: { accepted: '"rendered" | "source" | "both"', test: v=>['rendered','source','both'].includes(v), meaning: 'Print artifact previews, original source, or both.' },
     artifactScripts: { accepted: 'true | false', test: boolean, meaning: 'Allow an artifact to execute only in an isolated, opaque-origin renderer.' },
     artifactLibraries: { accepted: 'true | false', test: boolean, meaning: 'Load pinned React, Babel, Mermaid and related runtimes when those artifact types need them.' },
-    maxArtifactPreviews: { accepted: 'integer 0..5000', test: integer(0, 5000), meaning: 'Maximum number of embedded artifact frames to preserve.' },
+    maxArtifactPreviews: { accepted: 'integer 0..5000', test: integer(0, 5000), meaning: 'Maximum visual previews; additional artifact sources remain available and omitted previews are reported.' },
     allowPartial: { accepted: 'true | false', test: boolean, meaning: 'Permit automatic printing with missing messages, expansions, artifacts or resources.' },
     printAutomatically: { accepted: 'true | false', test: boolean, meaning: 'Open the print dialog when the capture finishes successfully.' },
     imageWait: { accepted: 'integer 0..120000 (milliseconds)', test: integer(0, 120000), meaning: 'Maximum wait for print-preview images to load.' },
@@ -537,8 +537,9 @@
       for (const attr of [...el.attributes]) if (attr.name.toLowerCase().startsWith('on')) el.removeAttribute(attr.name);
     }
     cloned.querySelectorAll('iframe').forEach(f => {
-      // Keep embedded pages for browser printing; no display capture is used.
-      f.loading = 'eager';
+      // Never restart a source frame's scripts in the printable page. Readable
+      // frames receive a static snapshot below; other content needs API recovery.
+      f.removeAttribute('src'); f.removeAttribute('srcdoc'); f.setAttribute('sandbox','');
       f.setAttribute('data-cp-iframe', '');
     });
     cloned.querySelectorAll('a[href]').forEach(a => {
@@ -717,20 +718,21 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
   }
 
   // BEGIN GENERATED ARTIFACT SUPPORT
-  /* Vendored Markdown renderer: MIT License
-   * 
+  /* Vendored Markdown renderer (MIT).
+   * MIT License
+   *
    * Copyright (c) 2026 Mostafa Ebrahimi
-   * 
+   *
    * Permission is hereby granted, free of charge, to any person obtaining a copy
    * of this software and associated documentation files (the "Software"), to deal
    * in the Software without restriction, including without limitation the rights
    * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
    * copies of the Software, and to permit persons to whom the Software is
    * furnished to do so, subject to the following conditions:
-   * 
+   *
    * The above copyright notice and this permission notice shall be included in all
    * copies or substantial portions of the Software.
-   * 
+   *
    * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
    * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
    * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -738,8 +740,6 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
    * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
    * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
    * SOFTWARE.
-   * 
-   * 
    */
   const Core = (function createArtifactCore() {
   const record = x => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -825,7 +825,7 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
   }
 
   function reconstruct(chat) {
-    const branch = selectBranch(chat), states = new Map(), versions = [], problems = [];
+    const branch = selectBranch(chat), states = new Map(), versions = [], problems = [], unhandledCommands = [];
     const byMessage = new Map();
     function apply(input, messageId, index) {
       const id = string(input.id || input.identifier) || `artifact-${messageId}-${index}`;
@@ -835,12 +835,13 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
         type:string(input.type) || previous?.type || 'text/plain',
         language:string(input.language) || previous?.language || '',
         content:previous?.content || '', version:(previous?.version || 0) + 1,
-        messageId, partial:previous?.partial || false, reason:previous?.reason || ''};
+        messageId, partial:previous?.partial || false, reason:previous?.reason || '',
+        unappliedEdits:[...(previous?.unappliedEdits || [])]};
       if (command === 'create' || command === 'rewrite') {
         if (typeof input.content !== 'string') {
           next.partial = true; next.reason = 'The artifact source is missing.';
         } else {
-          next.content = input.content; next.partial = false; next.reason = '';
+          next.content = input.content; next.partial = false; next.reason = ''; next.unappliedEdits = [];
         }
       } else if (command === 'update') {
         const old = input.old_str, replacement = input.new_str;
@@ -850,12 +851,14 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
           next.partial = true;
           next.reason = 'An artifact edit could not be applied unambiguously; the previous source and edit were preserved.';
           next.unappliedEdit = {...input};
+          next.unappliedEdits.push({...input});
         } else {
           next.content = input.replace_all === true ? next.content.split(old).join(replacement)
             : next.content.slice(0, at) + replacement + next.content.slice(at + old.length);
         }
       } else {
         problems.push(`Unsupported artifact command: ${command || 'unknown'}.`);
+        unhandledCommands.push({messageId,input:{...input}});
         return;
       }
       next.kind = kind(next.type, next.language);
@@ -867,13 +870,13 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
       const messageId = idOf(message) || `message-${mi}`;
       const blocks = Array.isArray(message.content) ? message.content : [{type:'text', text:message.text}];
       const toolIds = new Set(blocks.filter(b => b?.type === 'tool_use' && isArtifactTool(b.name))
-        .map(b => inputOf(b)?.id).filter(Boolean));
+        .map(b => inputOf(b)?.id || inputOf(b)?.identifier).filter(Boolean));
       blocks.forEach((block, bi) => {
         if (!record(block)) return;
         if (block.type === 'tool_use' && isArtifactTool(block.name)) {
           const input = inputOf(block);
           if (input) apply(input, messageId, bi);
-          else problems.push('An artifact tool call has unreadable input.');
+          else { problems.push('An artifact tool call has unreadable input.'); unhandledCommands.push({messageId,block}); }
         } else if (block.type === 'text') {
           legacy(block.text).forEach((input, li) => {
             if (!toolIds.has(input.id)) apply(input, messageId, `${bi}-${li}`);
@@ -882,7 +885,7 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
       });
     });
     return {messages:branch.messages, branchComplete:branch.complete, branchReason:branch.reason,
-      latest:[...states.values()], versions, byMessage, problems};
+      latest:[...states.values()], versions, byMessage, problems, unhandledCommands};
   }
 
   function filename(artifact) {
@@ -1472,6 +1475,13 @@ return self.ArtifactMD; })();
     copy.querySelectorAll('script,style,noscript,iframe,object,embed,base,meta,link').forEach(el=>el.remove());
     copy.querySelectorAll('*').forEach(el=>{ for (const attr of [...el.attributes]) if (attr.name.toLowerCase().startsWith('on')) el.removeAttribute(attr.name); });
     copy.style.width='100%'; copy.style.height='auto'; copy.style.maxHeight='none'; copy.style.margin='0'; copy.style.overflow='visible';
+    let background='rgba(0, 0, 0, 0)';
+    for(let ancestor=root;ancestor;ancestor=ancestor.parentElement) {
+      background=view.getComputedStyle(ancestor).backgroundColor;
+      if(background!=='transparent' && !/^rgba\([^)]*,\s*0\)$/.test(background)) break;
+    }
+    if(background==='transparent' || /^rgba\([^)]*,\s*0\)$/.test(background)) background='#ffffff';
+    copy.style.backgroundColor=background;
     const wrapper=doc.createElement('div'); wrapper.style.cssText=copy.style.cssText;
     while(copy.firstChild) wrapper.append(copy.firstChild);
     return {html:wrapper.outerHTML, errors, text:root.textContent || ''};
@@ -1486,7 +1496,7 @@ return self.ArtifactMD; })();
     if(config.scriptsOmitted) errors.push('Artifact scripts were disabled; the rendered view may be incomplete.');
     addEventListener('error',event=>errors.push(event.message || 'An artifact resource failed.'),true);
     addEventListener('unhandledrejection',event=>errors.push(String(event.reason?.message || event.reason || 'Artifact promise rejected.')));
-    const script=url=>new Promise((resolve,reject)=>{const el=document.createElement('script');el.src=url;el.onload=resolve;el.onerror=()=>reject(Error('Could not load an artifact rendering library.'));document.head.append(el);});
+    const script=url=>new Promise((resolve,reject)=>{const el=document.createElement('script');if(config.nonce)el.nonce=config.nonce;el.src=url;el.onload=resolve;el.onerror=()=>reject(Error('Could not load an artifact rendering library.'));document.head.append(el);});
     try {
       if (config.kind==='mermaid') {
         if (!config.libraries) throw Error('Mermaid rendering libraries are disabled.');
@@ -1545,8 +1555,9 @@ return self.ArtifactMD; })();
   }
 
   function sandboxHTML(artifact,cfg,token) {
+    const nonce=[...document.querySelectorAll('script[nonce]')].map(script=>script.nonce).find(Boolean) || '';
     const config={token,source:artifact.content,kind:artifact.kind,libraries:cfg.artifactLibraries,
-      scripts:cfg.artifactScripts,light:cfg.light,wait:cfg.artifactWait,settle:cfg.artifactSettle};
+      scripts:cfg.artifactScripts,light:cfg.light,wait:cfg.artifactWait,settle:cfg.artifactSettle,nonce};
     const js=value=>JSON.stringify(value).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
     const parsed=new DOMParser().parseFromString(artifact.kind==='html' ? artifact.content : '<!doctype html><html><head></head><body></body></html>','text/html');
     parsed.querySelectorAll('base,meta[http-equiv],iframe,object,embed').forEach(el=>el.remove());
@@ -1569,6 +1580,7 @@ return self.ArtifactMD; })();
     const boot=parsed.createElement('script');
     boot.textContent=`(${artifactSandbox.toString()})(${js(config)},${snapshotDocument.toString()});`;
     parsed.body.append(boot);
+    if(nonce) parsed.querySelectorAll('script,style').forEach(element=>element.setAttribute('nonce',nonce));
     return '<!doctype html>\n'+parsed.documentElement.outerHTML;
   }
 
@@ -1600,7 +1612,9 @@ return self.ArtifactMD; })();
   function artifactSource(target,artifact) {
     const doc=target.ownerDocument, pre=doc.createElement('pre'), code=doc.createElement('code');
     pre.className='cp-artifact-source'; code.textContent=artifact.content; pre.append(code); target.append(pre);
-    if(artifact.unappliedEdit) {const edit=doc.createElement('pre');edit.textContent=JSON.stringify(artifact.unappliedEdit,null,2);target.append(edit)}
+    if(artifact.unappliedEdits?.length || artifact.unappliedEdit) {
+      const edit=doc.createElement('pre');edit.textContent=JSON.stringify(artifact.unappliedEdits?.length ? artifact.unappliedEdits : artifact.unappliedEdit,null,2);target.append(edit);
+    }
   }
 
   async function renderArtifacts(doc,main,model,cfg,signal,status) {
@@ -1711,7 +1725,7 @@ return self.ArtifactMD; })();
       used.add(name.toLowerCase());return {name:`artifacts/${name}`,content:artifact.content};
     });
     entries.push({name:'manifest.json',content:JSON.stringify({schema:'claude2pdf-artifacts-v1',title,
-      sourceUrl:location.href,artifacts,report},null,2)});
+      sourceUrl:location.href,artifacts,unhandledCommands:model?.unhandledCommands || [],report},null,2)});
     const blob=new Blob(Core.zip(entries),{type:'application/zip'}), url=URL.createObjectURL(blob);
     const link=out.document.createElement('a');link.href=url;link.download=(title.replace(/[\\/:*?"<>|]/g,'_').slice(0,100) || 'conversation')+'-artifacts.zip';link.click();
     setTimeout(()=>URL.revokeObjectURL(url),60000);
@@ -1721,8 +1735,8 @@ return self.ArtifactMD; })();
 
   // Best-effort preservation of already rendered iframe content.
   // Same-origin iframe documents are serialized *after* their JS has rendered.
-  // Cross-origin frames cannot be inspected by a normal web page; keep their
-  // src/srcdoc for native browser printing without requesting any permissions.
+  // Cross-origin frames require structured-source recovery and are never
+  // restarted in the print document. Unrecovered content is reported explicitly.
   function preserveEmbeddedFrames(source, cloned, cfg, allowance) {
     const liveFrames = [...source.querySelectorAll('iframe')];
     const printFrames = [...cloned.querySelectorAll('iframe')];
@@ -1771,7 +1785,7 @@ return self.ArtifactMD; })();
     const out = window.open('', '_blank');
     if (!out) throw Error('Popup blocked. Allow popups for claude.ai and try again.');
     const doc = out.document;
-    const title = safeText(document.querySelector('[data-testid="session-title-split"]')?.textContent)
+    let title = safeText(document.querySelector('[data-testid="session-title-split"]')?.textContent)
       .replace(/[\ue000-\uf8ff]/g, '').trim() ||
       document.title.replace(/\s*[-–|]\s*Claude.*$/i, '').trim() || 'Claude conversation';
     doc.open();
@@ -1804,6 +1818,9 @@ return self.ArtifactMD; })();
     status('Recovering conversation data and artifact versions…');
     const api = await readConversation(cfg, stop.signal);
     assertRunning();
+    if (typeof api.data?.name === 'string' && !document.querySelector('[data-testid="session-title-split"]')) {
+      title = safeText(api.data.name) || title; doc.title = `${title} - Claude`;
+    }
     if (cfg.dataSource === 'api' && !api.model) throw Error(api.error);
     async function expandOne(row) {
       if (!cfg.expand) return { complete: true, remaining: 0 };
@@ -1868,7 +1885,7 @@ return self.ArtifactMD; })();
         if (!current) continue; // Never overwrite a good capture with a recycled row.
         const clone = cloneMessage(current.element, current.kind);
         // Preserve current same-origin artifact DOM without screen capture.
-        // Cross-origin frames are kept as native iframes for browser printing.
+        // Cross-origin artifact sources are rendered separately when available.
         const old = previous?.embedded || { attempted: 0, frozen: 0, unavailable: 0 };
         const remaining = Math.max(0, cfg.maxArtifactPreviews - previews + old.attempted);
         const embedded = preserveEmbeddedFrames(current.element, clone, cfg, remaining);
@@ -2092,7 +2109,7 @@ return self.ArtifactMD; })();
     printButton.textContent = isFull ? 'Print / Save as PDF' : 'Print partial export';
     printButton.addEventListener('click', () => out.print());
     const sourcesButton = doc.createElement('button'); sourcesButton.textContent = 'Download artifact sources (.zip)';
-    sourcesButton.disabled = !api.model?.latest.length;
+    sourcesButton.disabled = !api.model || (!api.model.latest.length && !api.model.unhandledCommands.length);
     const downloadArtifacts = () => downloadArtifactArchive(out, api.model, report, title);
     sourcesButton.addEventListener('click', downloadArtifacts);
     toolbar.append(printButton, sourcesButton); main.before(toolbar);

@@ -86,7 +86,7 @@ module.exports = function createArtifactCore() {
   }
 
   function reconstruct(chat) {
-    const branch = selectBranch(chat), states = new Map(), versions = [], problems = [];
+    const branch = selectBranch(chat), states = new Map(), versions = [], problems = [], unhandledCommands = [];
     const byMessage = new Map();
     function apply(input, messageId, index) {
       const id = string(input.id || input.identifier) || `artifact-${messageId}-${index}`;
@@ -96,12 +96,13 @@ module.exports = function createArtifactCore() {
         type:string(input.type) || previous?.type || 'text/plain',
         language:string(input.language) || previous?.language || '',
         content:previous?.content || '', version:(previous?.version || 0) + 1,
-        messageId, partial:previous?.partial || false, reason:previous?.reason || ''};
+        messageId, partial:previous?.partial || false, reason:previous?.reason || '',
+        unappliedEdits:[...(previous?.unappliedEdits || [])]};
       if (command === 'create' || command === 'rewrite') {
         if (typeof input.content !== 'string') {
           next.partial = true; next.reason = 'The artifact source is missing.';
         } else {
-          next.content = input.content; next.partial = false; next.reason = '';
+          next.content = input.content; next.partial = false; next.reason = ''; next.unappliedEdits = [];
         }
       } else if (command === 'update') {
         const old = input.old_str, replacement = input.new_str;
@@ -111,12 +112,14 @@ module.exports = function createArtifactCore() {
           next.partial = true;
           next.reason = 'An artifact edit could not be applied unambiguously; the previous source and edit were preserved.';
           next.unappliedEdit = {...input};
+          next.unappliedEdits.push({...input});
         } else {
           next.content = input.replace_all === true ? next.content.split(old).join(replacement)
             : next.content.slice(0, at) + replacement + next.content.slice(at + old.length);
         }
       } else {
         problems.push(`Unsupported artifact command: ${command || 'unknown'}.`);
+        unhandledCommands.push({messageId,input:{...input}});
         return;
       }
       next.kind = kind(next.type, next.language);
@@ -128,13 +131,13 @@ module.exports = function createArtifactCore() {
       const messageId = idOf(message) || `message-${mi}`;
       const blocks = Array.isArray(message.content) ? message.content : [{type:'text', text:message.text}];
       const toolIds = new Set(blocks.filter(b => b?.type === 'tool_use' && isArtifactTool(b.name))
-        .map(b => inputOf(b)?.id).filter(Boolean));
+        .map(b => inputOf(b)?.id || inputOf(b)?.identifier).filter(Boolean));
       blocks.forEach((block, bi) => {
         if (!record(block)) return;
         if (block.type === 'tool_use' && isArtifactTool(block.name)) {
           const input = inputOf(block);
           if (input) apply(input, messageId, bi);
-          else problems.push('An artifact tool call has unreadable input.');
+          else { problems.push('An artifact tool call has unreadable input.'); unhandledCommands.push({messageId,block}); }
         } else if (block.type === 'text') {
           legacy(block.text).forEach((input, li) => {
             if (!toolIds.has(input.id)) apply(input, messageId, `${bi}-${li}`);
@@ -143,7 +146,7 @@ module.exports = function createArtifactCore() {
       });
     });
     return {messages:branch.messages, branchComplete:branch.complete, branchReason:branch.reason,
-      latest:[...states.values()], versions, byMessage, problems};
+      latest:[...states.values()], versions, byMessage, problems, unhandledCommands};
   }
 
   function filename(artifact) {

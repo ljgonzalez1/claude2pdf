@@ -23,7 +23,7 @@ jobs:
           node --check src/artifact-browser.js
           node scripts/build.cjs --check
       - name: Test artifact reconstruction and source archives
-        run: node --test tests/artifact-core.test.cjs
+        run: node --test tests/artifact-core.test.cjs tests/api.test.cjs
       - name: Install browser test dependencies
         run: |
           npm install --prefix "${RUNNER_TEMP}/claude2pdf-test-deps" --no-save --package-lock=false playwright@1.62.1 esbuild@0.25.1 @babel/standalone@7.26.9 react@18.3.1 react-dom@18.3.1 mermaid@11.4.1

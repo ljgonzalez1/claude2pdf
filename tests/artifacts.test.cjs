@@ -25,7 +25,8 @@ function library(url) {
       const code=isReact ? `export * from ${JSON.stringify(entry)};export {default} from ${JSON.stringify(entry)};`
         : `import dom from ${JSON.stringify(entry)};export const createRoot=dom.createRoot;export const hydrateRoot=dom.hydrateRoot;`;
       modules.set(url.pathname,buildSync({stdin:{contents:code,resolveDir:path.dirname(entry)},bundle:true,write:false,
-        format:'esm',platform:'browser',external:isReact?[]:['react'],define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text);
+        format:'esm',platform:'browser',external:isReact?[]:['react'],define:{'process.env.NODE_ENV':'"production"'},
+        banner:isReact?undefined:{js:'import React from "react";const require=name=>{if(name==="react")return React;throw Error("Unsupported test dependency: "+name)};'}}).outputFiles[0].text);
     }
     return modules.get(url.pathname);
   }
@@ -37,7 +38,7 @@ after(async()=>{await browser?.close()});
 
 const artifact=(content,type='text/html',id='document')=>({type:'tool_use',name:'artifacts',input:{command:'create',id,title:'Artifact document',type,content}});
 const msg=(content,id='assistant',parent=null,sender='assistant')=>({uuid:id,parent_message_uuid:parent,sender,content});
-async function run(messages,{options={},html='',setup,apiStatus=200}={}) {
+async function run(messages,{options={},html='',setup,apiStatus=200,csp=''}={}) {
   const context=await browser.newContext();
   const page=await context.newPage();
   const diagnostics=[];
@@ -47,7 +48,7 @@ async function run(messages,{options={},html='',setup,apiStatus=200}={}) {
   const chat={uuid:'test',name:'Artifact test',current_leaf_message_uuid:messages.at(-1)?.uuid,chat_messages:messages};
   await context.route('**/*',async route=>{
     const url=new URL(route.request().url());
-    if(url.pathname==='/chat/test') return route.fulfill({contentType:'text/html',body:`<!doctype html><html><head><title>Test chat</title></head><body>${html}</body></html>`});
+    if(url.pathname==='/chat/test') return route.fulfill({contentType:'text/html',headers:csp?{'content-security-policy':csp}:{},body:`<!doctype html><html><head><title>Test chat</title></head><body>${html}</body></html>`});
     if(url.pathname==='/api/organizations') return route.fulfill({json:[{uuid:'org'}]});
     if(url.pathname.startsWith('/api/organizations/org/chat_conversations/')) return route.fulfill({status:apiStatus,json:chat});
     const code=library(url);
@@ -154,10 +155,23 @@ test('the preview cap reports omitted artifact views as incomplete',async()=>{
   try{assert.equal(state.result.complete,false);assert.equal(state.result.printed,0);assert.equal(state.result.artifacts.length,2)}finally{await state.context.close()}
 });
 
-test('failed conversation images block a complete automatic export',async()=>{
+test('failed or pending conversation images block a complete automatic export',async()=>{
   const message=msg([{type:'image',file_uuid:'file'}]);message.files=[{file_uuid:'file',file_name:'broken.png',preview_url:'/broken.png'}];
   const state=await run([message]);
-  try{assert.equal(state.result.resourcesComplete,false);assert.equal(state.result.failedImages,1);assert.equal(state.result.printed,0)}finally{await state.context.close()}
+  try{assert.equal(state.result.resourcesComplete,false);assert.equal(state.result.failedImages+state.result.pendingImages,1);assert.equal(state.result.printed,0)}finally{await state.context.close()}
+});
+
+test('a failed DOM image is reported separately from a pending image',async()=>{
+  const state=await run([],{html:row('<p>CHAT_BODY</p><img src="data:image/png;base64,broken">'),options:{dataSource:'dom'}});
+  try{assert.equal(state.result.failedImages,1);assert.equal(state.result.resourcesComplete,false);assert.equal(state.result.printed,0)}finally{await state.context.close()}
+});
+
+test('artifact bootstrap preserves a valid nonce under an inherited CSP',async()=>{
+  const state=await run([msg([artifact('<html><body><p id="nonce-content">loading</p><script>document.getElementById("nonce-content").textContent="NONCE_ARTIFACT_MARKER"</script></body></html>')])],{
+    html:'<script nonce="fixtureNonce">window.fixture=true</script>',
+    csp:"default-src 'self'; script-src 'nonce-fixtureNonce' 'strict-dynamic' 'unsafe-eval'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self'"
+  });
+  try{assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));assert.match(await state.popup.locator('#nonce-content').innerText(),/NONCE_ARTIFACT_MARKER/)}finally{await state.context.close()}
 });
 
 test('an inaccessible panel and unavailable API cannot masquerade as a complete export',async()=>{

@@ -107,7 +107,7 @@ The pasteable file includes a generated support block. Edit `src/artifact-core.c
 node scripts/build.cjs
 node scripts/build.cjs --check
 node --check 'Claude printing script/print-cloud-chat.js'
-node --test tests/artifact-core.test.cjs
+node --test tests/artifact-core.test.cjs tests/api.test.cjs
 ```
 
 Browser tests need Chromium, `pdftotext` (Poppler), and the same pinned npm packages installed by `.github/workflows/test.yml`. They run without a Claude account. API/CDN routes use fixtures and locally served real Babel, React and Mermaid packages; the tests never access a live conversation.
