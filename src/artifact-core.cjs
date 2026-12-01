@@ -67,7 +67,8 @@ module.exports = function createArtifactCore() {
   }
 
   const isArtifactTool = name => /(?:^|[.:])artifacts?(?:$|[.:])/i.test(string(name));
-  const isVisualizationTool = name => /(?:^|[.:/_-])visuali[sz]e$/i.test(string(name));
+  const isWidgetTool = name => /(?:^|[.:/_-])show_widget$/i.test(string(name));
+  const isVisualizationTool = name => /(?:^|[.:/_-])visuali[sz]e$/i.test(string(name)) || isWidgetTool(name);
   const isToolUse = block => ['tool_use','mcp_tool_use','server_tool_use'].includes(block?.type);
   const isToolResult = block => ['tool_result','mcp_tool_result'].includes(block?.type);
   function inputOf(block) {
@@ -88,14 +89,14 @@ module.exports = function createArtifactCore() {
         const content = fenced ? fenced[2] : item;
         const start = content.trim().replace(/^<\?xml[^>]*>\s*/i,'').replace(/^(?:<!--[\s\S]*?-->\s*)+/,'');
         if (/^<svg(?:\s|>)/i.test(start) && /(?:<\/svg>|\/>)\s*$/i.test(start)) return {content,type:'image/svg+xml'};
-        if (/^<(?:!doctype\s+html|html|head|body|div|section|main|style)(?:\s|>)/i.test(start) && /<svg(?:\s|>)/i.test(start)) return {content,type:'text/html'};
+        if (/^<(?:!doctype\s+html|html|head|body|div|section|main|style|canvas|button|form|label|article)(?:\s|>)/i.test(start)) return {content,type:'text/html'};
         if (/^[\[{]/.test(start)) {
           try {const parsed=JSON.parse(content);if(record(parsed) || Array.isArray(parsed))queue.push(parsed);} catch (_) {}
         }
       } else if (Array.isArray(item)) queue.push(...item.slice(0,100));
       else if (record(item) && !seen.has(item)) {
         seen.add(item);
-        for (const key of ['svg','svg_code','html_code','html','code','source','content','structuredContent','structured_content','resource','result','output','data','text']) {
+        for (const key of ['svg','svg_code','html_code','html','widget_code','code','source','content','structuredContent','structured_content','resource','result','output','data','text']) {
           if (item[key] !== undefined) queue.push(item[key]);
         }
       }
@@ -140,7 +141,8 @@ module.exports = function createArtifactCore() {
         language:string(input.language) || previous?.language || '',
         content:previous?.content || '', version:(previous?.version || 0) + 1,
         messageId, partial:previous?.partial || false, reason:previous?.reason || '',
-        unappliedEdits:[...(previous?.unappliedEdits || [])], visualization:input.visualization === true || previous?.visualization === true};
+        unappliedEdits:[...(previous?.unappliedEdits || [])], visualization:input.visualization === true || previous?.visualization === true,
+        widget:input.widget === true || previous?.widget === true};
       if (command === 'create' || command === 'rewrite') {
         if (typeof input.content !== 'string') {
           next.partial = true; next.reason = 'The artifact source is missing.';
@@ -174,7 +176,8 @@ module.exports = function createArtifactCore() {
       const source = visualizationSource(value);
       if (!source) return false;
       apply({command:'create',id:call.input?.id || call.input?.identifier || `visualization-${call.messageId}-${call.index}`,
-        title:call.input?.title || call.input?.name || 'Visualization',type:source.type,content:source.content,visualization:true},call.messageId,call.index);
+        title:call.input?.title || call.input?.name || 'Visualization',type:source.type,content:source.content,
+        visualization:true,widget:isWidgetTool(call.block.name)},call.messageId,call.index);
       call.recovered = true;
       return true;
     }
@@ -206,7 +209,7 @@ module.exports = function createArtifactCore() {
       });
     });
     for (const call of visualizationCalls) if (!call.recovered) {
-      problems.push('A visualize tool call did not provide a recoverable SVG source.');
+      problems.push('A visualization tool call did not provide a recoverable SVG or HTML source.');
       unhandledCommands.push({messageId:call.messageId,block:call.block});
     }
     return {messages:branch.messages, branchComplete:branch.complete, branchReason:branch.reason,
@@ -255,5 +258,5 @@ module.exports = function createArtifactCore() {
     e.setUint32(12,size,true); e.setUint32(16,offset,true);
     return [...parts,...directory,end];
   }
-  return {record,string,idOf,escape,conversation,selectBranch,reconstruct,kind,isArtifactTool,isVisualizationTool,isToolUse,isToolResult,inputOf,visualizationSource,legacy,stripLegacy,filename,zip};
+  return {record,string,idOf,escape,conversation,selectBranch,reconstruct,kind,isArtifactTool,isWidgetTool,isVisualizationTool,isToolUse,isToolResult,inputOf,visualizationSource,legacy,stripLegacy,filename,zip};
 };

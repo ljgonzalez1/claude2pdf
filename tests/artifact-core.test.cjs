@@ -149,6 +149,34 @@ test('a visualize input and its matching result produce a single source version'
   assert.equal(result.versions.length,1);assert.equal(result.latest[0].content,svg);
 });
 
+test('recovers show_widget HTML fragments, scripts and canvas without requiring an SVG',()=>{
+  const html='<style>canvas{width:100%}</style><div>Stateful widget</div><canvas></canvas><script>window.value=45</script>';
+  for(const name of ['show_widget','visualize.show_widget','mcp__visualize__show_widget']) {
+    const block={type:'tool_use',id:'widget',name,input:{title:'MVC',widget_code:html}};
+    const result=Core.reconstruct({chat_messages:[message('a',null,[block])]});
+    assert.equal(result.latest.length,1);assert.equal(result.latest[0].content,html);
+    assert.equal(result.latest[0].kind,'html');assert.equal(result.latest[0].widget,true);
+    assert.equal(result.latest[0].visualization,true);assert.deepEqual(result.problems,[]);
+  }
+});
+
+test('recovers show_widget HTML from JSON arguments and a matching tool result',()=>{
+  const block={type:'mcp_tool_use',id:'widget',name:'mcp__visualize__show_widget',arguments:JSON.stringify({title:'MVC'})};
+  const html='<form><label>System <input type="checkbox"></label><button>Attack</button></form>';
+  const result=Core.reconstruct({chat_messages:[message('a',null,[block]),message('b','a',[
+    {type:'mcp_tool_result',tool_use_id:'widget',content:[{type:'text',text:JSON.stringify({html_code:html})}]}
+  ])]});
+  assert.equal(result.latest[0].content,html);assert.equal(result.latest[0].widget,true);
+  assert.equal(result.latest[0].messageId,'a');assert.deepEqual(result.problems,[]);
+});
+
+test('a missing show_widget source is retained as an explicit incomplete tool call',()=>{
+  const block={type:'tool_use',id:'widget',name:'show_widget',input:{title:'MVC'}};
+  const result=Core.reconstruct({chat_messages:[message('a',null,[block])]});
+  assert.equal(result.latest.length,0);assert.equal(result.problems.length,1);
+  assert.deepEqual(result.unhandledCommands[0].block,block);
+});
+
 test('unknown visualization source is retained and marked incomplete',()=>{
   const block={type:'tool_use',name:'visualize',id:'call',input:{title:'Diagram',url:'https://example.invalid/diagram'}};
   const result=Core.reconstruct({chat_messages:[message('a',null,[block])]});

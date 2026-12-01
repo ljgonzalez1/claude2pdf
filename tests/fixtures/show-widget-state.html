@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; font: 16px Arial, sans-serif; --ink: #e5e5e5; }
+  body { margin: 0; padding: 20px; color: var(--ink); background: #202020; }
+  header, footer { padding: 15px; border: 1px solid #777; border-radius: 8px; }
+  svg { display: block; width: 100%; height: 390px; }
+  rect { fill: #292929; stroke: #a1a1a1; }
+  text { fill: var(--ink); font: 15px Arial, sans-serif; text-anchor: middle; }
+  path { fill: none; stroke: #929292; stroke-width: 3; }
+  .running path { stroke: #38c69a; stroke-dasharray: 8 3; animation: flow 1s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -22; } }
+  button { padding: 12px; margin: 5px; }
+  canvas { width: 80px; height: 20px; }
+</style>
+</head>
+<body>
+<header><label>System <input id="system" type="checkbox"></label> <span id="power">OFF</span> · <span id="stats">Score: 0 | HP: 100</span></header>
+<svg viewBox="0 0 700 390" role="img" aria-label="MVC state diagram">
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10" style="fill:#38c69a;stroke:none"/></marker></defs>
+  <path d="M350 55V110M170 140H280M420 140H530M350 170V230M280 255L170 325M420 255L530 325" marker-end="url(#arrow)"/>
+  <rect x="280" y="15" width="140" height="40" rx="8"/><text x="350" y="41">Database</text>
+  <rect x="30" y="110" width="140" height="60" rx="8"/><text x="100" y="147">Infrastructure</text>
+  <rect x="280" y="110" width="140" height="60" rx="8"/><text x="350" y="147">DTO</text>
+  <rect x="530" y="110" width="140" height="60" rx="8"/><text x="600" y="147">Model</text>
+  <rect x="280" y="230" width="140" height="50" rx="8"/><text x="350" y="261">Controller</text>
+  <rect x="30" y="325" width="140" height="50" rx="8"/><text x="100" y="357">CLI view</text>
+  <rect x="530" y="325" width="140" height="50" rx="8"/><text x="600" y="357">2D view</text>
+</svg>
+<footer>
+  <button id="attack">Attack enemy</button><button id="heal">Heal (+20 HP)</button>
+  <label>Speed <input id="speed" type="range" min="1" max="10" value="5"></label>
+  <p id="cycle">System is off</p><canvas width="80" height="20" aria-label="Health bar"></canvas>
+  <p>WIDGET_LAST_VISIBLE_MARKER</p>
+</footer>
+<script>
+  window.bootId = crypto.randomUUID();
+  let score=0, hp=100;
+  const on=document.getElementById('system');
+  function render() {
+    document.getElementById('power').textContent=on.checked?'ON':'OFF';
+    document.getElementById('stats').textContent=`Score: ${score} | HP: ${hp}`;
+    document.getElementById('cycle').textContent=on.checked?'MVC cycle complete':'System is off';
+    document.querySelector('svg').classList.toggle('running',on.checked);
+    const ctx=document.querySelector('canvas').getContext('2d');
+    ctx.clearRect(0,0,80,20);ctx.fillStyle='#38c69a';ctx.fillRect(0,0,hp*.8,20);
+  }
+  on.onchange=render;
+  document.getElementById('attack').onclick=()=>{if(on.checked){score+=15;hp=Math.max(0,hp-20);render()}};
+  document.getElementById('heal').onclick=()=>{if(on.checked){hp=Math.min(100,hp+20);render()}};
+  render();
+</script>
+</body>
+</html>
