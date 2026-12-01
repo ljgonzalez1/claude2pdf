@@ -1761,7 +1761,10 @@ return self.ArtifactMD; })();
       console.error('[Claude PDF] Configuration error:', err.message);
       throw err;
     }
-    if (!document.querySelector(LIST)) throw Error('Open a Claude conversation before running this function.');
+    const conversationPage = location.hostname === 'claude.ai' && /^\/(chat|share)\/[\w-]+(?:\/|$)/.test(location.pathname);
+    if (!document.querySelector(LIST) && (cfg.dataSource === 'dom' || !conversationPage)) {
+      throw Error('Open a Claude conversation before running this function.');
+    }
 
     // Open the loading tab synchronously to preserve the browser user gesture.
     // There are no screen-share calls, permission dialogs or camera requests.
