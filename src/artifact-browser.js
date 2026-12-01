@@ -132,7 +132,8 @@
       } else if (block.type==='thinking') {
         const text=block.thinking || block.text || (block.summaries || []).map(x=>x.summary || '').join('\n\n');
         if (text) pre(block.thinking || block.text ? 'Thinking' : 'Thinking (summary)',text);
-      } else if (block.type==='tool_use' && Core.isArtifactTool(block.name)) {
+      } else if (Core.isToolUse(block) && (Core.isArtifactTool(block.name) ||
+        (Core.isVisualizationTool(block.name) && model.byMessage.has(Core.idOf(message))))) {
         const p=doc.createElement('p'); p.className='cp-artifact-reference';
         p.textContent=captureArtifacts ? `Artifact: ${Core.inputOf(block)?.title || Core.inputOf(block)?.id || 'source in the artifacts appendix'}` : '[Artifact omitted by export options]';
         body.append(p);
@@ -146,7 +147,7 @@
             const image=doc.createElement('img'); image.src=absolute.href; image.alt=file?.file_name || 'Conversation image'; body.append(image);
           } catch (_) { pre('Image reference (not recovered)',block); }
         } else { pre('Image reference (not recovered)',block); body.lastElementChild.setAttribute('data-cp-missing-image',''); }
-      } else pre(block.type==='tool_use' ? `Tool: ${block.name || 'unknown'}` : block.type==='tool_result' ? 'Tool result' : `Content: ${block.type || 'unknown'}`,block);
+      } else pre(Core.isToolUse(block) ? `Tool: ${block.name || 'unknown'}` : Core.isToolResult(block) ? 'Tool result' : `Content: ${block.type || 'unknown'}`,block);
     }
     for (const file of [...(message.attachments || []),...(message.files || [])]) {
       if (file.extracted_content || file.extracted_text) pre(file.file_name || 'Attachment',file.extracted_content || file.extracted_text);
@@ -171,7 +172,7 @@
       'text-align','text-decoration','text-transform','white-space','word-break','overflow-wrap','vertical-align',
       'flex','flex-direction','flex-wrap','align-items','align-content','justify-content','gap','order',
       'grid-template-columns','grid-template-rows','grid-column','grid-row','border-collapse','border-spacing',
-      'fill','stroke','stroke-width','stroke-dasharray','stroke-linecap','stroke-linejoin','text-anchor','dominant-baseline',
+      'fill','stroke','stroke-width','stroke-dasharray','stroke-linecap','stroke-linejoin','marker-start','marker-mid','marker-end','text-anchor','dominant-baseline',
       'transform','transform-origin','box-shadow','list-style','object-fit','aspect-ratio'];
     for (let i=0;i<originals.length;i++) {
       const source=originals[i], target=clones[i];
@@ -297,6 +298,13 @@
     importmap.textContent=js({imports:{react:'https://esm.sh/react@18.3.1','react-dom':'https://esm.sh/react-dom@18.3.1?external=react','react-dom/client':'https://esm.sh/react-dom@18.3.1/client?external=react'}});
     parsed.head.prepend(importmap);
     const base=parsed.createElement('base'); base.href=location.href; parsed.head.prepend(base);
+    if(artifact.kind==='svg' || artifact.visualization) {
+      const theme=parsed.createElement('style'), ink=cfg.light?'#202124':'#f2f1ed', background=cfg.light?'#ffffff':'#1e1e1e';
+      // Zero specificity keeps explicit source styles authoritative. The MCP
+      // visualization shell normally supplies these defaults; raw SVG does not.
+      theme.textContent=`:where(:root){--t:${ink}} :where(html,body){color:${ink};background-color:${background}} :where(svg){color:var(--t)} :where(svg .ts){font-family:Arial,Helvetica,sans-serif;font-size:14px;fill:var(--t)} :where(svg .th){font-family:Arial,Helvetica,sans-serif;font-size:16px;font-weight:600;fill:var(--t)}`;
+      parsed.head.prepend(theme);
+    }
     const policy=parsed.createElement('meta'); policy.httpEquiv='Content-Security-Policy';
     policy.content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: blob:; style-src 'unsafe-inline' https:; img-src https: http: data: blob:; font-src https: data:; connect-src https:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri https:";
     parsed.head.prepend(policy);
@@ -377,17 +385,37 @@
     return results;
   }
 
-  function flattenFrames(main,doc,hasRecoveredArtifacts) {
+  function visualizationFrameTitle(frame) {
+    try {
+      const url=new URL(frame.src,location.href);
+      if (!/(^|\.)claudemcpcontent\.com$/i.test(url.hostname) || !/^\/mcp_apps\/?$/.test(url.pathname) ||
+        !/^\s*visuali[sz]e\s*:/i.test(frame.title)) return null;
+      return frame.title.replace(/^\s*visuali[sz]e\s*:\s*/i,'').trim();
+    } catch (_) {return null;}
+  }
+
+  function flattenFrames(main,doc,model) {
     const problems=[];
+    const visualizations=(model?.latest || []).filter(artifact=>artifact.visualization);
+    const visualizationFrames=[...main.querySelectorAll('iframe[data-cp-visualization-title]')];
+    const normalize=value=>String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
     for(const frame of main.querySelectorAll('iframe[data-cp-iframe]')) {
       const target=doc.createElement('div');target.className='cp-artifact-view';
+      const isVisualization=frame.hasAttribute('data-cp-visualization-title');
+      const index=frame.getAttribute('data-cp-message-index');
+      const frameMessageId=frame.getAttribute('data-cp-message-id') ||
+        (index!==null && /^\d+$/.test(index) ? Core.idOf(model?.messages?.[Number(index)] || {}) : '');
+      const recoveredVisualization=isVisualization && visualizations.some(artifact=>
+        normalize(artifact.title)===normalize(frame.getAttribute('data-cp-visualization-title')) ||
+        (frameMessageId && artifact.messageId===frameMessageId) ||
+        (visualizations.length===1 && visualizationFrames.length===1));
       if(frame.hasAttribute('data-cp-frozen')) {
         try {
           const parsed=new DOMParser().parseFromString(frame.srcdoc,'text/html');
           shadowSnapshot(target,parsed.body.innerHTML);frame.replaceWith(target);
           const issues=JSON.parse(frame.getAttribute('data-cp-errors') || '[]');problems.push(...issues);
         } catch(error) {problems.push(error.message);frame.replaceWith(doc.createTextNode('[Artifact could not be flattened]'))}
-      } else if(hasRecoveredArtifacts && frame.getAttribute('data-cp-artifact-frame')==='true') {
+      } else if(recoveredVisualization || (!isVisualization && model?.latest.length && frame.getAttribute('data-cp-artifact-frame')==='true')) {
         target.textContent='Artifact source and preview are included in the artifacts appendix.';frame.replaceWith(target);
       } else {
         target.textContent='[Embedded artifact could not be recovered. Its contents are missing from this export.]';

@@ -10,6 +10,10 @@ The default `dataSource: "auto"` reads Claude's conversation endpoint with your 
 
 Artifact commands are replayed in active-branch order. Creation and full rewrites establish complete sources; edits replace their exact original text. Missing or ambiguous edits are retained in the source archive and reported as partial. Earlier versions remain immutable. Legacy `<antArtifact>` blocks are supported.
 
+SVG diagrams from Claude's `visualize` tool are also recovered from their tool inputs or matching MCP results. This includes visualizations embedded in opaque `claudemcpcontent.com/mcp_apps` frames, whose DOM cannot be read by the chat page. The exporter associates recovered visualization sources with those frames and prints their vector content in the appendix. A frame with no recoverable source remains explicitly incomplete.
+
+Standalone SVGs receive printable fallback colors for `--t` and typography for the `ts` and `th` classes, which the visualization host normally supplies. Explicit source colors and font rules take precedence. SVG geometry, labels, `viewBox`, definitions and marker references are retained; the source archive keeps the original SVG.
+
 The PDF includes an artifacts appendix. `artifactVersions: "latest"` includes each artifact's final reconstructed version; `"all"` includes its history. The preview's **Download artifact sources (.zip)** button saves the selected original sources and a JSON manifest with versions and completeness diagnostics. ZIP creation is local and requires no service or dependency.
 
 | Artifact | Printed output |
@@ -69,8 +73,8 @@ printClaudePDF({
 | `retries` | `3` | Additional history passes, 0–6 |
 | `maxScrollSteps` | `18000` | Steps per pass, 1–100000 |
 | `expand` | `true` | Expand recognized nested disclosures and tool/thinking steps |
-| `expandDelay` | `300` | Minimum delay after each click, 0–10000 ms |
-| `expandWait` | `1500` | Required DOM quiet, 0–60000 ms |
+| `expandDelay` | `80` | Minimum delay after each click, 0–10000 ms |
+| `expandWait` | `100` | Required DOM quiet, 0–60000 ms |
 | `expandRetries` | `3` | Additional failed-click attempts, 0–10 |
 | `maxExpansionClicks` | `18000` | Click budget, 0–100000 |
 | `captureArtifacts` | `true` | Include artifacts and accessible embedded state |

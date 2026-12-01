@@ -35,8 +35,8 @@
     retries: 3,
     maxScrollSteps: 18000,
     expand: true,
-    expandDelay: 300,
-    expandWait: 1500,
+    expandDelay: 80,
+    expandWait: 100,
     expandRetries: 3,
     maxExpansionClicks: 18000,
     captureArtifacts: true,
@@ -806,10 +806,38 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
   }
 
   const isArtifactTool = name => /(?:^|[.:])artifacts?(?:$|[.:])/i.test(string(name));
+  const isVisualizationTool = name => /(?:^|[.:/_-])visuali[sz]e$/i.test(string(name));
+  const isToolUse = block => ['tool_use','mcp_tool_use','server_tool_use'].includes(block?.type);
+  const isToolResult = block => ['tool_result','mcp_tool_result'].includes(block?.type);
   function inputOf(block) {
-    if (record(block.input)) return block.input;
-    if (typeof block.input === 'string') {
-      try { const value = JSON.parse(block.input); if (record(value)) return value; } catch (_) {}
+    const raw = block.input ?? block.arguments;
+    if (record(raw)) return raw;
+    if (typeof raw === 'string') {
+      try { const value = JSON.parse(raw); if (record(value)) return value; } catch (_) {}
+    }
+    return null;
+  }
+
+  function visualizationSource(value) {
+    const queue = [value], seen = new Set();
+    for (let visited=0; queue.length && visited<100; visited++) {
+      const item = queue.shift();
+      if (typeof item === 'string') {
+        const fenced = /^\s*(`{3,}|~{3,})(?:svg|html|xml)?\s*\n([\s\S]*?)\n\1\s*$/i.exec(item);
+        const content = fenced ? fenced[2] : item;
+        const start = content.trim().replace(/^<\?xml[^>]*>\s*/i,'').replace(/^(?:<!--[\s\S]*?-->\s*)+/,'');
+        if (/^<svg(?:\s|>)/i.test(start) && /(?:<\/svg>|\/>)\s*$/i.test(start)) return {content,type:'image/svg+xml'};
+        if (/^<(?:!doctype\s+html|html|head|body|div|section|main|style)(?:\s|>)/i.test(start) && /<svg(?:\s|>)/i.test(start)) return {content,type:'text/html'};
+        if (/^[\[{]/.test(start)) {
+          try {const parsed=JSON.parse(content);if(record(parsed) || Array.isArray(parsed))queue.push(parsed);} catch (_) {}
+        }
+      } else if (Array.isArray(item)) queue.push(...item.slice(0,100));
+      else if (record(item) && !seen.has(item)) {
+        seen.add(item);
+        for (const key of ['svg','svg_code','html_code','html','code','source','content','structuredContent','structured_content','resource','result','output','data','text']) {
+          if (item[key] !== undefined) queue.push(item[key]);
+        }
+      }
     }
     return null;
   }
@@ -841,7 +869,7 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
 
   function reconstruct(chat) {
     const branch = selectBranch(chat), states = new Map(), versions = [], problems = [], unhandledCommands = [];
-    const byMessage = new Map();
+    const byMessage = new Map(), visualizationCalls = [], callsById = new Map();
     function apply(input, messageId, index) {
       const id = string(input.id || input.identifier) || `artifact-${messageId}-${index}`;
       const previous = states.get(id);
@@ -851,7 +879,7 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
         language:string(input.language) || previous?.language || '',
         content:previous?.content || '', version:(previous?.version || 0) + 1,
         messageId, partial:previous?.partial || false, reason:previous?.reason || '',
-        unappliedEdits:[...(previous?.unappliedEdits || [])]};
+        unappliedEdits:[...(previous?.unappliedEdits || [])], visualization:input.visualization === true || previous?.visualization === true};
       if (command === 'create' || command === 'rewrite') {
         if (typeof input.content !== 'string') {
           next.partial = true; next.reason = 'The artifact source is missing.';
@@ -881,17 +909,34 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
       if (!byMessage.has(messageId)) byMessage.set(messageId, []);
       byMessage.get(messageId).push(next);
     }
+    function recoverVisualization(call, value) {
+      const source = visualizationSource(value);
+      if (!source) return false;
+      apply({command:'create',id:call.input?.id || call.input?.identifier || `visualization-${call.messageId}-${call.index}`,
+        title:call.input?.title || call.input?.name || 'Visualization',type:source.type,content:source.content,visualization:true},call.messageId,call.index);
+      call.recovered = true;
+      return true;
+    }
     branch.messages.forEach((message, mi) => {
       const messageId = idOf(message) || `message-${mi}`;
       const blocks = Array.isArray(message.content) ? message.content : [{type:'text', text:message.text}];
-      const toolIds = new Set(blocks.filter(b => b?.type === 'tool_use' && isArtifactTool(b.name))
+      const toolIds = new Set(blocks.filter(b => isToolUse(b) && isArtifactTool(b.name))
         .map(b => inputOf(b)?.id || inputOf(b)?.identifier).filter(Boolean));
       blocks.forEach((block, bi) => {
         if (!record(block)) return;
-        if (block.type === 'tool_use' && isArtifactTool(block.name)) {
+        if (isToolUse(block) && isArtifactTool(block.name)) {
           const input = inputOf(block);
           if (input) apply(input, messageId, bi);
           else { problems.push('An artifact tool call has unreadable input.'); unhandledCommands.push({messageId,block}); }
+        } else if (isToolUse(block) && isVisualizationTool(block.name)) {
+          const call = {messageId,index:bi,input:inputOf(block),block,recovered:false};
+          visualizationCalls.push(call);
+          const toolId = string(block.id || block.uuid);
+          if (toolId) callsById.set(toolId,call);
+          recoverVisualization(call,call.input);
+        } else if (isToolResult(block)) {
+          const call = callsById.get(block.tool_use_id || block.tool_call_id);
+          if (call && !call.recovered) recoverVisualization(call,block);
         } else if (block.type === 'text' && !/^(human|user)$/.test(message.sender || message.role)) {
           legacy(block.text).forEach((input, li) => {
             if (!toolIds.has(input.id)) apply(input, messageId, `${bi}-${li}`);
@@ -899,6 +944,10 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
         }
       });
     });
+    for (const call of visualizationCalls) if (!call.recovered) {
+      problems.push('A visualize tool call did not provide a recoverable SVG source.');
+      unhandledCommands.push({messageId:call.messageId,block:call.block});
+    }
     return {messages:branch.messages, branchComplete:branch.complete, branchReason:branch.reason,
       latest:[...states.values()], versions, byMessage, problems, unhandledCommands};
   }
@@ -945,7 +994,7 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
     e.setUint32(12,size,true); e.setUint32(16,offset,true);
     return [...parts,...directory,end];
   }
-  return {record,string,idOf,escape,conversation,selectBranch,reconstruct,kind,isArtifactTool,inputOf,legacy,stripLegacy,filename,zip};
+  return {record,string,idOf,escape,conversation,selectBranch,reconstruct,kind,isArtifactTool,isVisualizationTool,isToolUse,isToolResult,inputOf,visualizationSource,legacy,stripLegacy,filename,zip};
 })();
   const Markdown = (() => { const self = {};
 /*
@@ -1423,7 +1472,8 @@ return self.ArtifactMD; })();
       } else if (block.type==='thinking') {
         const text=block.thinking || block.text || (block.summaries || []).map(x=>x.summary || '').join('\n\n');
         if (text) pre(block.thinking || block.text ? 'Thinking' : 'Thinking (summary)',text);
-      } else if (block.type==='tool_use' && Core.isArtifactTool(block.name)) {
+      } else if (Core.isToolUse(block) && (Core.isArtifactTool(block.name) ||
+        (Core.isVisualizationTool(block.name) && model.byMessage.has(Core.idOf(message))))) {
         const p=doc.createElement('p'); p.className='cp-artifact-reference';
         p.textContent=captureArtifacts ? `Artifact: ${Core.inputOf(block)?.title || Core.inputOf(block)?.id || 'source in the artifacts appendix'}` : '[Artifact omitted by export options]';
         body.append(p);
@@ -1437,7 +1487,7 @@ return self.ArtifactMD; })();
             const image=doc.createElement('img'); image.src=absolute.href; image.alt=file?.file_name || 'Conversation image'; body.append(image);
           } catch (_) { pre('Image reference (not recovered)',block); }
         } else { pre('Image reference (not recovered)',block); body.lastElementChild.setAttribute('data-cp-missing-image',''); }
-      } else pre(block.type==='tool_use' ? `Tool: ${block.name || 'unknown'}` : block.type==='tool_result' ? 'Tool result' : `Content: ${block.type || 'unknown'}`,block);
+      } else pre(Core.isToolUse(block) ? `Tool: ${block.name || 'unknown'}` : Core.isToolResult(block) ? 'Tool result' : `Content: ${block.type || 'unknown'}`,block);
     }
     for (const file of [...(message.attachments || []),...(message.files || [])]) {
       if (file.extracted_content || file.extracted_text) pre(file.file_name || 'Attachment',file.extracted_content || file.extracted_text);
@@ -1462,7 +1512,7 @@ return self.ArtifactMD; })();
       'text-align','text-decoration','text-transform','white-space','word-break','overflow-wrap','vertical-align',
       'flex','flex-direction','flex-wrap','align-items','align-content','justify-content','gap','order',
       'grid-template-columns','grid-template-rows','grid-column','grid-row','border-collapse','border-spacing',
-      'fill','stroke','stroke-width','stroke-dasharray','stroke-linecap','stroke-linejoin','text-anchor','dominant-baseline',
+      'fill','stroke','stroke-width','stroke-dasharray','stroke-linecap','stroke-linejoin','marker-start','marker-mid','marker-end','text-anchor','dominant-baseline',
       'transform','transform-origin','box-shadow','list-style','object-fit','aspect-ratio'];
     for (let i=0;i<originals.length;i++) {
       const source=originals[i], target=clones[i];
@@ -1588,6 +1638,13 @@ return self.ArtifactMD; })();
     importmap.textContent=js({imports:{react:'https://esm.sh/react@18.3.1','react-dom':'https://esm.sh/react-dom@18.3.1?external=react','react-dom/client':'https://esm.sh/react-dom@18.3.1/client?external=react'}});
     parsed.head.prepend(importmap);
     const base=parsed.createElement('base'); base.href=location.href; parsed.head.prepend(base);
+    if(artifact.kind==='svg' || artifact.visualization) {
+      const theme=parsed.createElement('style'), ink=cfg.light?'#202124':'#f2f1ed', background=cfg.light?'#ffffff':'#1e1e1e';
+      // Zero specificity keeps explicit source styles authoritative. The MCP
+      // visualization shell normally supplies these defaults; raw SVG does not.
+      theme.textContent=`:where(:root){--t:${ink}} :where(html,body){color:${ink};background-color:${background}} :where(svg){color:var(--t)} :where(svg .ts){font-family:Arial,Helvetica,sans-serif;font-size:14px;fill:var(--t)} :where(svg .th){font-family:Arial,Helvetica,sans-serif;font-size:16px;font-weight:600;fill:var(--t)}`;
+      parsed.head.prepend(theme);
+    }
     const policy=parsed.createElement('meta'); policy.httpEquiv='Content-Security-Policy';
     policy.content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: blob:; style-src 'unsafe-inline' https:; img-src https: http: data: blob:; font-src https: data:; connect-src https:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri https:";
     parsed.head.prepend(policy);
@@ -1668,17 +1725,37 @@ return self.ArtifactMD; })();
     return results;
   }
 
-  function flattenFrames(main,doc,hasRecoveredArtifacts) {
+  function visualizationFrameTitle(frame) {
+    try {
+      const url=new URL(frame.src,location.href);
+      if (!/(^|\.)claudemcpcontent\.com$/i.test(url.hostname) || !/^\/mcp_apps\/?$/.test(url.pathname) ||
+        !/^\s*visuali[sz]e\s*:/i.test(frame.title)) return null;
+      return frame.title.replace(/^\s*visuali[sz]e\s*:\s*/i,'').trim();
+    } catch (_) {return null;}
+  }
+
+  function flattenFrames(main,doc,model) {
     const problems=[];
+    const visualizations=(model?.latest || []).filter(artifact=>artifact.visualization);
+    const visualizationFrames=[...main.querySelectorAll('iframe[data-cp-visualization-title]')];
+    const normalize=value=>String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
     for(const frame of main.querySelectorAll('iframe[data-cp-iframe]')) {
       const target=doc.createElement('div');target.className='cp-artifact-view';
+      const isVisualization=frame.hasAttribute('data-cp-visualization-title');
+      const index=frame.getAttribute('data-cp-message-index');
+      const frameMessageId=frame.getAttribute('data-cp-message-id') ||
+        (index!==null && /^\d+$/.test(index) ? Core.idOf(model?.messages?.[Number(index)] || {}) : '');
+      const recoveredVisualization=isVisualization && visualizations.some(artifact=>
+        normalize(artifact.title)===normalize(frame.getAttribute('data-cp-visualization-title')) ||
+        (frameMessageId && artifact.messageId===frameMessageId) ||
+        (visualizations.length===1 && visualizationFrames.length===1));
       if(frame.hasAttribute('data-cp-frozen')) {
         try {
           const parsed=new DOMParser().parseFromString(frame.srcdoc,'text/html');
           shadowSnapshot(target,parsed.body.innerHTML);frame.replaceWith(target);
           const issues=JSON.parse(frame.getAttribute('data-cp-errors') || '[]');problems.push(...issues);
         } catch(error) {problems.push(error.message);frame.replaceWith(doc.createTextNode('[Artifact could not be flattened]'))}
-      } else if(hasRecoveredArtifacts && frame.getAttribute('data-cp-artifact-frame')==='true') {
+      } else if(recoveredVisualization || (!isVisualization && model?.latest.length && frame.getAttribute('data-cp-artifact-frame')==='true')) {
         target.textContent='Artifact source and preview are included in the artifacts appendix.';frame.replaceWith(target);
       } else {
         target.textContent='[Embedded artifact could not be recovered. Its contents are missing from this export.]';
@@ -1762,6 +1839,13 @@ return self.ArtifactMD; })();
       const live = liveFrames[i], target = printFrames[i];
       if (!target || !visible(live)) continue;
       target.setAttribute('data-cp-artifact-frame', /claudeusercontent\.com/.test(live.src) || live.closest('[data-testid*="artifact"]') ? 'true' : 'false');
+      const visualizationTitle = visualizationFrameTitle(live);
+      if (visualizationTitle !== null) {
+        target.setAttribute('data-cp-visualization-title', visualizationTitle);
+        const owner = source.closest(ROW), id = owner && messageId(owner), index = owner && rowIndex(owner);
+        if (id) target.setAttribute('data-cp-message-id', id);
+        if (NUM(index)) target.setAttribute('data-cp-message-index', index);
+      }
       attempted++;
       if (!cfg.captureArtifacts) continue;
       try {
@@ -2078,7 +2162,7 @@ return self.ArtifactMD; })();
     const pendingStylesheets = sheetLinks.filter(link => !link.sheet && !sheetErrors.has(link)).length;
     const failedFonts = doc.fonts ? [...doc.fonts].filter(font => font.status === 'error').length : 0;
     assertRunning();
-    const frameProblems = cfg.captureArtifacts ? flattenFrames(main, doc, !!api.model?.latest.length) : [];
+    const frameProblems = cfg.captureArtifacts ? flattenFrames(main, doc, api.model) : [];
     const panelProblems = cfg.captureArtifacts && !api.model ? captureArtifactPanel(doc, main) : [];
     const artifactResults = cfg.captureArtifacts
       ? await renderArtifacts(doc, main, api.model, cfg, stop.signal, status) : [];
@@ -2238,8 +2322,8 @@ printClaudePDF({
   scan: true,
   retries: 2,
   expand: true,
-  expandDelay: 300,
-  expandWait: 150,
+  expandDelay: 80,
+  expandWait: 100,
   expandRetries: 3,
   allowPartial: false,
   printAutomatically: true

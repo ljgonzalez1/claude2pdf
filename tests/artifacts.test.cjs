@@ -8,6 +8,7 @@ const {chromium}=require('playwright');
 const {buildSync}=require('esbuild');
 const source=fs.readFileSync(path.join(__dirname,'../Claude printing script/print-cloud-chat.js'),'utf8');
 const definition=source.slice(0,source.lastIndexOf('\nprintClaudePDF({'));
+const sortingNetwork=fs.readFileSync(path.join(__dirname,'fixtures/visualize-sorting-network.svg'),'utf8');
 const modules=new Map();
 function library(url) {
   if(url.hostname==='cdn.jsdelivr.net' && url.pathname==='/npm/@babel/standalone@7.26.9/babel.min.js') {
@@ -114,12 +115,56 @@ test('a long HTML artifact reaches the last PDF page without iframe clipping',as
 });
 
 test('SVG artifacts keep a vector element in the print view',async()=>{
-  const state=await run([msg([artifact('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="red"/><text x="10" y="30">VECTOR_LABEL</text></svg>','image/svg+xml')])]);
+  const state=await run([msg([artifact(sortingNetwork,'image/svg+xml')])]);
   try {
     assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));
     assert.equal(await state.popup.locator('.cp-artifact-view svg').count(),1);
     assert.equal(await state.popup.locator('.cp-artifact-view canvas').count(),0);
+    assert.equal(await state.popup.locator('.cp-artifact-view svg line').count(),14);
+    assert.equal(await state.popup.locator('.cp-artifact-view svg circle').count(),18);
+    const paint=await state.popup.locator('.cp-artifact-view svg line').evaluateAll(lines=>lines.map(line=>getComputedStyle(line).stroke));
+    assert.ok(paint.every(color=>color==='rgb(32, 33, 36)'),JSON.stringify(paint));
+    assert.equal(await state.popup.locator('.cp-artifact-view svg text.ts').first().evaluate(el=>getComputedStyle(el).fontSize),'14px');
+    const pdf=await state.popup.pdf({preferCSSPageSize:true,printBackground:true});
+    const text=spawnSync('pdftotext',['-','-'],{input:pdf});
+    assert.equal(text.status,0,text.stderr?.toString());assert.match(text.stdout.toString(),/A\[0\]/);assert.match(text.stdout.toString(),/A\[4\]/);
+    assert.doesNotMatch(pdf.toString('latin1'),/\/Subtype\s*\/Image\b/);
   } finally{await state.context.close()}
+});
+
+test('recovers an opaque visualize MCP frame from its API SVG source with fast expansion defaults',async()=>{
+  const visualize={type:'tool_use',id:'visualize-call',name:'mcp__diagrams__visualize',input:{title:'Red ordenamiento 5 elementos',svg_code:sortingNetwork}};
+  const state=await run([msg([{type:'text',text:'Network diagram'},visualize])],{
+    html:row('<p>Network diagram</p><iframe title="visualize: Red ordenamiento 5 elementos" sandbox src="https://diagram.claudemcpcontent.com/mcp_apps?stable-origin=true"></iframe>'),
+    options:{dataSource:'auto'}
+  });
+  try {
+    assert.equal(state.result.complete,true,JSON.stringify(state.result));
+    assert.equal(state.result.crossOriginFrames,1);assert.equal(state.result.artifacts.length,1);
+    assert.equal(state.result.options.expandWait,100);assert.equal(state.result.options.expandDelay,80);
+    assert.equal(await state.popup.locator('iframe').count(),0);
+    assert.equal(await state.popup.locator('.cp-artifacts svg').count(),1);
+    assert.equal(await state.popup.locator('.cp-artifacts svg text').count(),14);
+  } finally{await state.context.close()}
+});
+
+test('SVG fallback styles respect explicit source colors and text typography',async()=>{
+  const svg=sortingNetwork.replace('style="','style="--t: rgb(180, 30, 40);').replace('<title>','<style>.ts{font-size:18px;fill:rgb(20,40,180)}</style><title>');
+  const state=await run([msg([artifact(svg,'image/svg+xml')])]);
+  try {
+    assert.equal(state.result.complete,true,JSON.stringify(state.result.artifacts));
+    assert.equal(await state.popup.locator('.cp-artifact-view svg line').first().evaluate(el=>getComputedStyle(el).stroke),'rgb(180, 30, 40)');
+    const textStyle=await state.popup.locator('.cp-artifact-view svg text').first().evaluate(el=>({fill:getComputedStyle(el).fill,size:getComputedStyle(el).fontSize}));
+    assert.deepEqual(textStyle,{fill:'rgb(20, 40, 180)',size:'18px'});
+  } finally{await state.context.close()}
+});
+
+test('an unrelated MCP app stays incomplete even when another SVG artifact is recovered',async()=>{
+  const state=await run([msg([{type:'text',text:'Network diagram'},artifact(sortingNetwork,'image/svg+xml')])],{
+    html:row('<p>Network diagram</p><iframe title="calendar: Schedule" sandbox src="https://calendar.claudemcpcontent.com/mcp_apps"></iframe>'),
+    options:{dataSource:'auto'}
+  });
+  try{assert.equal(state.result.complete,false);assert.equal(state.result.printed,0);assert.equal(state.result.artifacts[0].complete,true)}finally{await state.context.close()}
 });
 
 test('unrenderable React and Mermaid retain source and block automatic printing',async()=>{

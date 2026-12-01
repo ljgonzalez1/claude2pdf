@@ -67,10 +67,38 @@ module.exports = function createArtifactCore() {
   }
 
   const isArtifactTool = name => /(?:^|[.:])artifacts?(?:$|[.:])/i.test(string(name));
+  const isVisualizationTool = name => /(?:^|[.:/_-])visuali[sz]e$/i.test(string(name));
+  const isToolUse = block => ['tool_use','mcp_tool_use','server_tool_use'].includes(block?.type);
+  const isToolResult = block => ['tool_result','mcp_tool_result'].includes(block?.type);
   function inputOf(block) {
-    if (record(block.input)) return block.input;
-    if (typeof block.input === 'string') {
-      try { const value = JSON.parse(block.input); if (record(value)) return value; } catch (_) {}
+    const raw = block.input ?? block.arguments;
+    if (record(raw)) return raw;
+    if (typeof raw === 'string') {
+      try { const value = JSON.parse(raw); if (record(value)) return value; } catch (_) {}
+    }
+    return null;
+  }
+
+  function visualizationSource(value) {
+    const queue = [value], seen = new Set();
+    for (let visited=0; queue.length && visited<100; visited++) {
+      const item = queue.shift();
+      if (typeof item === 'string') {
+        const fenced = /^\s*(`{3,}|~{3,})(?:svg|html|xml)?\s*\n([\s\S]*?)\n\1\s*$/i.exec(item);
+        const content = fenced ? fenced[2] : item;
+        const start = content.trim().replace(/^<\?xml[^>]*>\s*/i,'').replace(/^(?:<!--[\s\S]*?-->\s*)+/,'');
+        if (/^<svg(?:\s|>)/i.test(start) && /(?:<\/svg>|\/>)\s*$/i.test(start)) return {content,type:'image/svg+xml'};
+        if (/^<(?:!doctype\s+html|html|head|body|div|section|main|style)(?:\s|>)/i.test(start) && /<svg(?:\s|>)/i.test(start)) return {content,type:'text/html'};
+        if (/^[\[{]/.test(start)) {
+          try {const parsed=JSON.parse(content);if(record(parsed) || Array.isArray(parsed))queue.push(parsed);} catch (_) {}
+        }
+      } else if (Array.isArray(item)) queue.push(...item.slice(0,100));
+      else if (record(item) && !seen.has(item)) {
+        seen.add(item);
+        for (const key of ['svg','svg_code','html_code','html','code','source','content','structuredContent','structured_content','resource','result','output','data','text']) {
+          if (item[key] !== undefined) queue.push(item[key]);
+        }
+      }
     }
     return null;
   }
@@ -102,7 +130,7 @@ module.exports = function createArtifactCore() {
 
   function reconstruct(chat) {
     const branch = selectBranch(chat), states = new Map(), versions = [], problems = [], unhandledCommands = [];
-    const byMessage = new Map();
+    const byMessage = new Map(), visualizationCalls = [], callsById = new Map();
     function apply(input, messageId, index) {
       const id = string(input.id || input.identifier) || `artifact-${messageId}-${index}`;
       const previous = states.get(id);
@@ -112,7 +140,7 @@ module.exports = function createArtifactCore() {
         language:string(input.language) || previous?.language || '',
         content:previous?.content || '', version:(previous?.version || 0) + 1,
         messageId, partial:previous?.partial || false, reason:previous?.reason || '',
-        unappliedEdits:[...(previous?.unappliedEdits || [])]};
+        unappliedEdits:[...(previous?.unappliedEdits || [])], visualization:input.visualization === true || previous?.visualization === true};
       if (command === 'create' || command === 'rewrite') {
         if (typeof input.content !== 'string') {
           next.partial = true; next.reason = 'The artifact source is missing.';
@@ -142,17 +170,34 @@ module.exports = function createArtifactCore() {
       if (!byMessage.has(messageId)) byMessage.set(messageId, []);
       byMessage.get(messageId).push(next);
     }
+    function recoverVisualization(call, value) {
+      const source = visualizationSource(value);
+      if (!source) return false;
+      apply({command:'create',id:call.input?.id || call.input?.identifier || `visualization-${call.messageId}-${call.index}`,
+        title:call.input?.title || call.input?.name || 'Visualization',type:source.type,content:source.content,visualization:true},call.messageId,call.index);
+      call.recovered = true;
+      return true;
+    }
     branch.messages.forEach((message, mi) => {
       const messageId = idOf(message) || `message-${mi}`;
       const blocks = Array.isArray(message.content) ? message.content : [{type:'text', text:message.text}];
-      const toolIds = new Set(blocks.filter(b => b?.type === 'tool_use' && isArtifactTool(b.name))
+      const toolIds = new Set(blocks.filter(b => isToolUse(b) && isArtifactTool(b.name))
         .map(b => inputOf(b)?.id || inputOf(b)?.identifier).filter(Boolean));
       blocks.forEach((block, bi) => {
         if (!record(block)) return;
-        if (block.type === 'tool_use' && isArtifactTool(block.name)) {
+        if (isToolUse(block) && isArtifactTool(block.name)) {
           const input = inputOf(block);
           if (input) apply(input, messageId, bi);
           else { problems.push('An artifact tool call has unreadable input.'); unhandledCommands.push({messageId,block}); }
+        } else if (isToolUse(block) && isVisualizationTool(block.name)) {
+          const call = {messageId,index:bi,input:inputOf(block),block,recovered:false};
+          visualizationCalls.push(call);
+          const toolId = string(block.id || block.uuid);
+          if (toolId) callsById.set(toolId,call);
+          recoverVisualization(call,call.input);
+        } else if (isToolResult(block)) {
+          const call = callsById.get(block.tool_use_id || block.tool_call_id);
+          if (call && !call.recovered) recoverVisualization(call,block);
         } else if (block.type === 'text' && !/^(human|user)$/.test(message.sender || message.role)) {
           legacy(block.text).forEach((input, li) => {
             if (!toolIds.has(input.id)) apply(input, messageId, `${bi}-${li}`);
@@ -160,6 +205,10 @@ module.exports = function createArtifactCore() {
         }
       });
     });
+    for (const call of visualizationCalls) if (!call.recovered) {
+      problems.push('A visualize tool call did not provide a recoverable SVG source.');
+      unhandledCommands.push({messageId:call.messageId,block:call.block});
+    }
     return {messages:branch.messages, branchComplete:branch.complete, branchReason:branch.reason,
       latest:[...states.values()], versions, byMessage, problems, unhandledCommands};
   }
@@ -206,5 +255,5 @@ module.exports = function createArtifactCore() {
     e.setUint32(12,size,true); e.setUint32(16,offset,true);
     return [...parts,...directory,end];
   }
-  return {record,string,idOf,escape,conversation,selectBranch,reconstruct,kind,isArtifactTool,inputOf,legacy,stripLegacy,filename,zip};
+  return {record,string,idOf,escape,conversation,selectBranch,reconstruct,kind,isArtifactTool,isVisualizationTool,isToolUse,isToolResult,inputOf,visualizationSource,legacy,stripLegacy,filename,zip};
 };
