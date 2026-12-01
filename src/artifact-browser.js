@@ -361,15 +361,17 @@
     for(const frame of frames) {
       const title=visualizationFrameTitle(frame), owner=frame.closest(ROW), id=owner && messageId(owner), index=owner && rowIndex(owner);
       const ownerId=id || (NUM(index) ? Core.idOf(model.messages[index] || {}) : '');
-      let matches=candidates.filter(artifact=>!used.has(artifact.id) && title && normalize(artifact.title)===normalize(title));
-      if(matches.length!==1 && ownerId) matches=candidates.filter(artifact=>!used.has(artifact.id) && artifact.messageId===ownerId);
-      if(matches.length!==1 && candidates.length===1 && frames.length===1) matches=candidates;
+      const eligible=candidates.filter(artifact=>!used.has(artifact.id) && (!id || artifact.messageId===id));
+      const owned=ownerId ? eligible.filter(artifact=>artifact.messageId===ownerId) : [];
+      let matches=(owned.length ? owned : eligible).filter(artifact=>title && normalize(artifact.title)===normalize(title));
+      if(matches.length!==1 && owned.length===1)matches=owned;
+      if(matches.length!==1 && eligible.length===1 && frames.length===1)matches=eligible;
       if(matches.length!==1) continue;
       const artifact=matches[0], rect=frame.getBoundingClientRect();
       if(rect.width<=0 || rect.height<=0)continue;
       used.add(artifact.id);
       widgets.push({key:`live-widget-${widgets.length}`,artifactId:artifact.id,version:artifact.version,title:artifact.title,
-        frame,parent:frame.parentElement,window:frame.contentWindow,width:rect.width,height:rect.height});
+        frame,window:frame.contentWindow});
     }
     return widgets;
   }
@@ -383,7 +385,9 @@
     const style=doc.defaultView.getComputedStyle(probe), rect=probe.getBoundingClientRect();
     const dimensions={width:rect.width-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),
       height:rect.height-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)};
-    probe.remove();return dimensions;
+    probe.remove();
+    if(!(dimensions.width>0 && dimensions.height>0))throw Error('The configured margins leave no printable area for the widget.');
+    return dimensions;
   }
 
   function prepareLiveWidgetPrint(out,main,widgets,cfg,onRestore) {
@@ -439,6 +443,7 @@
         const slot=main.querySelector(`[data-cp-live-widget="${widget.key}"]`);
         if(!slot)continue;
         const rect=widget.frame.getBoundingClientRect(), style=widget.frame.getAttribute('style');
+        if(rect.width<=0 || rect.height<=0)throw Error('An interactive widget is no longer visible. Re-export from the conversation.');
         const placeholder=document.createElement('div');placeholder.setAttribute('data-cp-widget-position',widget.key);
         placeholder.style.cssText=`width:${rect.width}px;height:${rect.height}px;flex:none`;
         widget.frame.parentElement.insertBefore(placeholder,widget.frame);

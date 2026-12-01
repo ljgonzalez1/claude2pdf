@@ -830,7 +830,7 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
         const content = fenced ? fenced[2] : item;
         const start = content.trim().replace(/^<\?xml[^>]*>\s*/i,'').replace(/^(?:<!--[\s\S]*?-->\s*)+/,'');
         if (/^<svg(?:\s|>)/i.test(start) && /(?:<\/svg>|\/>)\s*$/i.test(start)) return {content,type:'image/svg+xml'};
-        if (/^<(?:!doctype\s+html|html|head|body|div|section|main|style|canvas|button|form|label|article)(?:\s|>)/i.test(start)) return {content,type:'text/html'};
+        if (/^<(?:!doctype\s+html|html|head|body|div|section|main|style|script|canvas|button|form|label|article)(?:\s|>)/i.test(start)) return {content,type:'text/html'};
         if (/^[\[{]/.test(start)) {
           try {const parsed=JSON.parse(content);if(record(parsed) || Array.isArray(parsed))queue.push(parsed);} catch (_) {}
         }
@@ -1706,15 +1706,17 @@ return self.ArtifactMD; })();
     for(const frame of frames) {
       const title=visualizationFrameTitle(frame), owner=frame.closest(ROW), id=owner && messageId(owner), index=owner && rowIndex(owner);
       const ownerId=id || (NUM(index) ? Core.idOf(model.messages[index] || {}) : '');
-      let matches=candidates.filter(artifact=>!used.has(artifact.id) && title && normalize(artifact.title)===normalize(title));
-      if(matches.length!==1 && ownerId) matches=candidates.filter(artifact=>!used.has(artifact.id) && artifact.messageId===ownerId);
-      if(matches.length!==1 && candidates.length===1 && frames.length===1) matches=candidates;
+      const eligible=candidates.filter(artifact=>!used.has(artifact.id) && (!id || artifact.messageId===id));
+      const owned=ownerId ? eligible.filter(artifact=>artifact.messageId===ownerId) : [];
+      let matches=(owned.length ? owned : eligible).filter(artifact=>title && normalize(artifact.title)===normalize(title));
+      if(matches.length!==1 && owned.length===1)matches=owned;
+      if(matches.length!==1 && eligible.length===1 && frames.length===1)matches=eligible;
       if(matches.length!==1) continue;
       const artifact=matches[0], rect=frame.getBoundingClientRect();
       if(rect.width<=0 || rect.height<=0)continue;
       used.add(artifact.id);
       widgets.push({key:`live-widget-${widgets.length}`,artifactId:artifact.id,version:artifact.version,title:artifact.title,
-        frame,parent:frame.parentElement,window:frame.contentWindow,width:rect.width,height:rect.height});
+        frame,window:frame.contentWindow});
     }
     return widgets;
   }
@@ -1728,7 +1730,9 @@ return self.ArtifactMD; })();
     const style=doc.defaultView.getComputedStyle(probe), rect=probe.getBoundingClientRect();
     const dimensions={width:rect.width-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),
       height:rect.height-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)};
-    probe.remove();return dimensions;
+    probe.remove();
+    if(!(dimensions.width>0 && dimensions.height>0))throw Error('The configured margins leave no printable area for the widget.');
+    return dimensions;
   }
 
   function prepareLiveWidgetPrint(out,main,widgets,cfg,onRestore) {
@@ -1784,6 +1788,7 @@ return self.ArtifactMD; })();
         const slot=main.querySelector(`[data-cp-live-widget="${widget.key}"]`);
         if(!slot)continue;
         const rect=widget.frame.getBoundingClientRect(), style=widget.frame.getAttribute('style');
+        if(rect.width<=0 || rect.height<=0)throw Error('An interactive widget is no longer visible. Re-export from the conversation.');
         const placeholder=document.createElement('div');placeholder.setAttribute('data-cp-widget-position',widget.key);
         placeholder.style.cssText=`width:${rect.width}px;height:${rect.height}px;flex:none`;
         widget.frame.parentElement.insertBefore(placeholder,widget.frame);
@@ -2260,6 +2265,12 @@ return self.ArtifactMD; })();
         remaining: entry.expansion.remaining, reason: entry.expansion.reason }));
     const warnings = [];
     let printExport = async () => { out.print(); };
+    const showPrintError = error => {
+      if (out.closed) return;
+      const alert = doc.createElement('aside'); alert.className = 'cp-warning cp-persistent-warning';
+      alert.textContent = 'Printing failed: ' + error.message; main.prepend(alert);
+      console.error('[Claude PDF]', error);
+    };
     if (!historyComplete()) warnings.push(`Conversation not verified: ${originals.size} captured; ` +
       `${total || '?'} expected. Missing messages: ${gaps.slice(0,30).join(', ')}${gaps.length>30?'…':''}.`);
     if (pendingExpansions.length) warnings.push('Some sections could not be fully expanded. ' +
@@ -2270,7 +2281,7 @@ return self.ArtifactMD; })();
       alert.append(doc.createTextNode(warnings.join(' ')));
       if (!isFull) {
         const btn = doc.createElement('button'); btn.textContent = 'Print anyway';
-        btn.addEventListener('click', () => { void printExport().catch(error => status('Printing failed: ' + error.message)); }); alert.append(btn);
+        btn.addEventListener('click', () => { void printExport().catch(showPrintError); }); alert.append(btn);
       }
       main.prepend(alert);
     }
@@ -2351,9 +2362,7 @@ return self.ArtifactMD; })();
     const toolbar = doc.createElement('nav'); toolbar.className = 'cp-toolbar';
     const printButton = doc.createElement('button');
     printButton.textContent = isFull ? 'Print / Save as PDF' : 'Print partial export';
-    printButton.addEventListener('click', () => { void printExport().catch(error => {
-      status('Printing failed: ' + error.message); console.error('[Claude PDF]', error);
-    }); });
+    printButton.addEventListener('click', () => { void printExport().catch(showPrintError); });
     const sourcesButton = doc.createElement('button'); sourcesButton.textContent = 'Download artifact sources (.zip)';
     sourcesButton.disabled = !api.model || (!api.model.latest.length && !api.model.unhandledCommands.length);
     const downloadArtifacts = () => downloadArtifactArchive(out, api.model, report, title);
@@ -2368,7 +2377,7 @@ return self.ArtifactMD; })();
     out.focus();
     log({ ...report, options: undefined, expandedClicks: clicked,
       embeddedFrames: previews, embeddedFramesFrozen: frozenArtifacts, crossOriginFrames: inaccessibleArtifacts });
-    if (cfg.printAutomatically && (isFull || cfg.allowPartial)) await printExport();
+    if (cfg.printAutomatically && (isFull || cfg.allowPartial)) await printExport().catch(error => { showPrintError(error); throw error; });
     else if (!isFull && cfg.printAutomatically) log('Automatic printing paused: review the completeness report in the new tab.');
     return { window: out, ...report, report, downloadArtifacts,
       expanded: clicked, embeddedFrames: previews,

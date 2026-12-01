@@ -114,7 +114,7 @@ test('show_widget HTML is recovered and rendered even without an SVG or a mounte
   try {
     assert.equal(state.result.complete,true,JSON.stringify(state.result));
     assert.equal(state.result.artifacts[0].snapshotState,'source-initial-state');
-    assert.match(await state.popup.locator('.cp-artifacts').innerText(),/HTML_WIDGET_READY/);
+    assert.match(await state.popup.locator('.cp-artifact-view #widget').innerText(),/HTML_WIDGET_READY/);
     assert.equal(await state.popup.locator('.cp-artifact-view img').count(),1);
   } finally{await state.context.close()}
 });
@@ -154,6 +154,7 @@ test('mounted widget capture uses API history without scrolling or expanding awa
     assert.equal(await state.page.locator('[data-testid="transcript-row"] #mvc-widget').count(),1);
     await state.popup.getByRole('button',{name:'Print / Save as PDF',exact:true}).click();
     await state.page.waitForSelector('[data-cp-native-print-root]');
+    await state.page.waitForFunction(()=>window.printCalls===1);
     assert.equal(await state.page.evaluate(()=>window.printCalls),1);
     await state.page.evaluate(()=>window.dispatchEvent(new Event('afterprint')));
     await assertWidgetRestored(state);
@@ -192,6 +193,28 @@ test('source-only export leaves a mounted widget untouched',async()=>{
     assert.equal(state.result.complete,true);assert.equal(state.result.printTarget,'preview');assert.equal(state.result.printed,1);
     assert.match(await state.popup.locator('.cp-artifact-source').innerText(),/window.bootId/);
     await assertWidgetRestored(state);
+  } finally{await state.context.close()}
+});
+
+test('disabling widget state preservation explicitly renders its initial source state',async()=>{
+  const state=await run([msg([widgetCall])],{html:row(widgetFrame),widget:widgetHTML,preparePage:interactWithWidget,options:{preserveWidgetState:false}});
+  try {
+    assert.equal(state.result.complete,true);assert.equal(state.result.printTarget,'preview');
+    assert.equal(state.result.artifacts[0].snapshotState,'source-initial-state');
+    assert.match(await state.popup.locator('.cp-artifacts #stats').innerText(),/Score: 0 \| HP: 100/);
+    await assertWidgetRestored(state);
+  } finally{await state.context.close()}
+});
+
+test('a widget unmounted after export stops printing and reports the lost state',async()=>{
+  const state=await run([msg([widgetCall])],{html:row(widgetFrame),widget:widgetHTML,preparePage:interactWithWidget,options:{printAutomatically:false}});
+  try {
+    await state.page.evaluate(()=>window.originalWidget.remove());
+    await state.popup.getByRole('button',{name:'Print / Save as PDF',exact:true}).click();
+    await state.popup.getByText(/An interactive widget was unloaded/).waitFor();
+    assert.equal(await state.page.evaluate(()=>window.printCalls),0);
+    assert.equal(await state.page.locator('[data-cp-native-print-root]').count(),0);
+    assert.equal(await state.popup.locator('#claude-pdf').count(),1);
   } finally{await state.context.close()}
 });
 

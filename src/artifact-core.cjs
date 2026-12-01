@@ -89,7 +89,7 @@ module.exports = function createArtifactCore() {
         const content = fenced ? fenced[2] : item;
         const start = content.trim().replace(/^<\?xml[^>]*>\s*/i,'').replace(/^(?:<!--[\s\S]*?-->\s*)+/,'');
         if (/^<svg(?:\s|>)/i.test(start) && /(?:<\/svg>|\/>)\s*$/i.test(start)) return {content,type:'image/svg+xml'};
-        if (/^<(?:!doctype\s+html|html|head|body|div|section|main|style|canvas|button|form|label|article)(?:\s|>)/i.test(start)) return {content,type:'text/html'};
+        if (/^<(?:!doctype\s+html|html|head|body|div|section|main|style|script|canvas|button|form|label|article)(?:\s|>)/i.test(start)) return {content,type:'text/html'};
         if (/^[\[{]/.test(start)) {
           try {const parsed=JSON.parse(content);if(record(parsed) || Array.isArray(parsed))queue.push(parsed);} catch (_) {}
         }
