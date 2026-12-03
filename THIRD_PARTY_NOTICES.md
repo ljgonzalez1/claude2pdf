@@ -2,7 +2,7 @@
 
 ## Bundled Markdown renderer
 
-The Markdown renderer bundled in `Claude printing script/print-cloud-chat.js` is adapted from `src/lib/markdown.js` in
+The Markdown renderer bundled in `Print Script/print_chat.js` is adapted from `src/lib/markdown.js` in
 [mostafaebrahimi/artifact-exporter-for-claude](https://github.com/mostafaebrahimi/artifact-exporter-for-claude),
 revision `9e7e0fc1aaced464a60f1e57a6e1f7dfdc0dbc65`.
 

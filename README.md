@@ -1,22 +1,28 @@
 # Claude2PDF
 
-### [Printing guide and options](./Claude%20printing%20script/README.md)
+### [Printing guide and options](./Print%20Script/README.md)
 
-**[Open `print-cloud-chat.js`](./Claude%20printing%20script/print-cloud-chat.js)**
+**[Open `print_chat.js`](./Print%20Script/print_chat.js)**
 
 Export Claude conversations and versioned artifacts to a multipage PDF, using a white A4 layout and 5 mm margins by default. Structured conversation recovery supplements rich DOM capture. HTML, SVG, React and Mermaid artifacts have dedicated rendering paths, and original artifact sources can be saved as a ZIP from the preview.
 
 1. (Optional but recommended) Read the repo JS code if you can, have the time and understand what's happening before continuing. Just good practice.
 2. Open the conversation at [claude.ai](https://claude.ai/).
-3. Open **Developer Tools → Console** (`F12` → Console, or `Ctrl + Shift + J`; macOS: `⌘ + Option + J`)
-4. Click the `>` input and write `allow pasting`. Press Enter. Chrome sometimes won't let you paste random code (for safety reasons).
-5. Click the `>` input and paste the code from the javascript file.
-7. Edit the `printClaudePDF({ ... })` options **at the bottom** of the script you just pasted.
-8. Press **Enter**
-9. The script automatically opens a **loading tab**, reads the original conversation (it will take a while, it's functional not necessarily efficient), and opens the browser **Print** dialog.
-10. Choose **Save as PDF**.
-11. In print settings, disable **Headers and footers** and enable **Background graphics**.
-12. Print 😄
+3. Open **Developer Tools → Console** (`F12` → Console, or `Ctrl + Shift + J`; macOS: `⌘ + Option + J`).
+4. If Chrome blocks pasting, click the `>` input and type `allow pasting` only if you understand the code you intend to run. Press Enter.
+5. Choose how to run the script:
+   1. **Recommended — manual copy and paste:** Open [`print_chat.js`](./Print%20Script/print_chat.js), review the code, copy it in full and paste it into the console. Edit the `printClaudePDF({ ... })` options **at the bottom** of the script if desired, then press **Enter**.
+   2. **Faster and easier, but not recommended — remote execution:** Please read the code or at least inspect the [raw JavaScript file](https://raw.githubusercontent.com/ljgonzalez1/claude2pdf/master/Print%20Script/print_chat.js) and verify that the URL points to the intended file before proceeding. Don't trust strangers. This command downloads and executes the current script from the mutable `master` branch in your signed-in Claude session, using the options already set at the bottom of the file. The file may change after you review it.
+
+      ```javascript
+      await fetch("https://raw.githubusercontent.com/ljgonzalez1/claude2pdf/master/Print%20Script/print_chat.js").then(async r=>r.ok&&eval(await r.text())).catch(()=>{});
+      ```
+
+      Paste the command into the console and press **Enter**. Download or synchronous execution errors are ignored by this shortcut. Browser security policies or popup restrictions may prevent remote execution; if nothing happens, use the recommended manual method instead. Do not disable browser security protections.
+6. The script automatically opens a **loading tab**, reads the original conversation (it will take a while, it's functional not necessarily efficient), and opens the browser **Print** dialog, provided automatic printing is enabled and the export meets your completeness settings.
+7. Choose **Save as PDF**.
+8. In print settings, disable **Headers and footers** and enable **Background graphics**.
+9. Print 😄
 
 ## v10 artifact export
 
@@ -27,7 +33,7 @@ Export Claude conversations and versioned artifacts to a multipage PDF, using a 
 - Check message, expansion, artifact and resource completeness before automatic printing.
 - Download original artifact sources and a version manifest from the preview.
 
-[Options, dependencies and limits](./Claude%20printing%20script/README.md).
+[Options, dependencies and limits](./Print%20Script/README.md).
 
 ## Other stuff...
 
