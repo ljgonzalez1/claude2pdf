@@ -2627,11 +2627,11 @@ printClaudePDF({
   margin: "5mm",
   theme: "light",
   scan: true,
-  retries: 1,
+  retries: 4,
   expand: true,
-  expandDelay: 50,
-  expandWait: 80,
-  expandRetries: 3,
+  expandDelay: 150,
+  expandWait: 180,
+  expandRetries: 4,
   allowPartial: true,
   printAutomatically: true
 }).catch(error => {
