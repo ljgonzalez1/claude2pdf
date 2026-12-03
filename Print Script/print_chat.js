@@ -2023,13 +2023,14 @@ return self.ArtifactMD; })();
     // Keep the loading view separate from the printable DOM. An isolated
     // stylesheet prevents Claude's copied CSS from restyling the status table.
     const progressHost = doc.getElementById('cp-status');
-    progressHost.style.cssText = 'all:initial!important;display:block!important;position:fixed!important;inset:0!important;z-index:2147483647!important;overflow:auto!important;background:white!important;color:black!important;';
+    progressHost.style.cssText = 'all:initial;display:block;position:fixed!important;inset:0!important;z-index:2147483647!important;overflow:auto!important;background:white!important;color:black!important;';
     const printProgressStyle = doc.createElement('style');
     printProgressStyle.textContent = '@media print { #cp-status { display:none!important; } }';
     doc.head.append(printProgressStyle);
     const progressRoot = progressHost.attachShadow({mode:'open'});
     progressRoot.innerHTML = `<style>
       :host { color-scheme:light; }
+      @media print { :host { display:none!important; } }
       div { margin:20px; font:14px Arial,sans-serif; color:#111; }
       h2 { margin:0 0 12px; font-size:18px; }
       table { border:1px solid #888; width:100%; max-width:760px; border-spacing:2px; background:white; table-layout:fixed; }
@@ -2512,9 +2513,9 @@ return self.ArtifactMD; })();
     // Retain the summary above the preview, never inside the PDF.
     progressRoot.querySelector('h2').textContent='Claude2PDF — Export summary';
     progressRoot.querySelector('button').remove();
-    progressHost.style.cssText='all:initial!important;display:block!important;position:static!important;background:white!important;color:black!important;';
-    // Inline display!important must not defeat the print-only rule.
-    progressHost.style.removeProperty('display');
+    // Keep the summary on screen, but let the print-only display:none win.
+    // An inline all:initial!important also resets display and defeats print CSS.
+    progressHost.style.cssText='all:initial;display:block;position:static!important;background:white!important;color:black!important;';
     out.focus();
     log({ ...report, options: undefined, expandedClicks: clicked,
       embeddedFrames: previews, embeddedFramesFrozen: frozenArtifacts, crossOriginFrames: inaccessibleArtifacts });
