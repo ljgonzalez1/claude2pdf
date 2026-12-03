@@ -12,6 +12,12 @@ Artifact commands are replayed in active-branch order. Creation and full rewrite
 
 SVG diagrams from Claude's `visualize` tool are also recovered from their tool inputs or matching MCP results. This includes visualizations embedded in opaque `claudemcpcontent.com/mcp_apps` frames, whose DOM cannot be read by the chat page. The exporter associates recovered visualization sources with those frames and prints their vector content in the appendix. A frame with no recoverable source remains explicitly incomplete.
 
+Interactive `visualize.show_widget` / `mcp__visualize__show_widget` calls are supported too, including HTML fragments, scripts and canvas graphics without an SVG. By default, `preserveWidgetState: true` keeps recognized mounted widgets in their current state: switches, score, health, sliders and the visible animation frame. The verified API supplies the transcript, so history scrolling does not unmount and restart these widgets.
+
+For a mounted widget, use the preview's **Print / Save as PDF** button (or automatic printing). The dialog opens from the original conversation, where the original iframe is temporarily moved into the print layout with `Element.moveBefore`, preserving its browsing context. The frame is scaled to fit the printable page; the rest of the conversation remains in normal multipage flow. Closing or cancelling the dialog restores the widget and preview. If the browser does not deliver `afterprint`, click **Restore conversation** in the original tab or run `restoreClaudePDF()` there. Keep both tabs open until printing finishes. Ctrl+P in the preview alone cannot include the original cross-origin widget.
+
+State preservation requires browser support for `Element.moveBefore` and an unambiguous match between a mounted widget and its recovered API source. An unsupported browser gets an explicit incomplete result. With no mounted matching widget, or with `preserveWidgetState: false`, HTML is rendered from its source and starts from its initial state; its report says `snapshotState: "source-initial-state"`. A preserved widget reports `snapshotState: "current-widget"` and `printTarget: "conversation"`. The source ZIP retains the original code, rather than serializing the widget's live memory.
+
 Standalone SVGs receive printable fallback colors for `--t` and typography for the `ts` and `th` classes, which the visualization host normally supplies. Explicit source colors and font rules take precedence. SVG geometry, labels, `viewBox`, definitions and marker references are retained; the source archive keeps the original SVG.
 
 The PDF includes an artifacts appendix. `artifactVersions: "latest"` includes each artifact's final reconstructed version; `"all"` includes its history. The preview's **Download artifact sources (.zip)** button saves the selected original sources and a JSON manifest with versions and completeness diagnostics. ZIP creation is local and requires no service or dependency.
@@ -27,7 +33,7 @@ The PDF includes an artifacts appendix. `artifactVersions: "latest"` includes ea
 
 Set `artifactMode: "source"` to print original source without executing or loading rendering libraries. `"both"` prints the view and its source. An unsuccessful visual render always keeps the available source and reports the failure.
 
-HTML and React run in sandboxed frames with opaque origins, without parent DOM, cookie, or extension API access. Only sanitized, static snapshots are inserted into the printable document. Snapshot contents flow across pages rather than staying inside a short scrolling iframe. Readable existing frames preserve their current DOM and form/canvas state. DOM-only mode also collects recognized visible artifact panels.
+Recovered HTML and React sources run in sandboxed frames with opaque origins, without parent DOM, cookie, or extension API access. Only sanitized, static snapshots of those renderers are inserted into the printable document. Snapshot contents flow across pages rather than staying inside a short scrolling iframe. The mounted-widget path prints the existing iframe through the browser instead, retaining its original sandbox and origin. Readable existing frames preserve their current DOM and form/canvas state. DOM-only mode also collects recognized visible artifact panels.
 
 ## Completeness and failures
 
@@ -78,6 +84,7 @@ printClaudePDF({
 | `expandRetries` | `3` | Additional failed-click attempts, 0–10 |
 | `maxExpansionClicks` | `18000` | Click budget, 0–100000 |
 | `captureArtifacts` | `true` | Include artifacts and accessible embedded state |
+| `preserveWidgetState` | `true` | Print recognized mounted interactive widgets in their current state from the original conversation |
 | `artifactWait` | `15000` | Maximum time per visual artifact, 0–60000 ms |
 | `artifactSettle` | `300` | Required artifact DOM quiet, 0–10000 ms |
 | `artifactVersions` | `"latest"` | `"latest"` or `"all"` |
@@ -99,7 +106,7 @@ The console file includes its own reconstruction and Markdown code. React and Me
 
 Custom imports such as `@/components/ui/*`, unavailable backends, authenticated external assets and unsupported runtime APIs may prevent a render. The source is retained with an explicit failure. Disable `artifactLibraries` to prevent the exporter from loading its optional runtimes, or use source mode for an export that executes no artifact code. `artifactScripts: false` strips source scripts; a document that depended on them is reported as potentially incomplete.
 
-A printed PDF represents a static application state. It does not preserve tabs, filters, animations or every possible interaction; keep the source ZIP for reuse. Recovered sources cannot restore versions or data no longer provided by Claude. Snapshots may differ in custom fonts, pseudo-elements, shadow DOM or nested embeds; detected unavailable content is reported. Markdown rendering is intentionally limited and does not independently typeset TeX. Existing rendered math can survive rich DOM capture.
+A printed PDF represents one static application state, including the visible diagram and animation frame. It cannot play animations or offer interactive controls; hidden tabs, offscreen content inside a widget and other possible interactions are not captured by the mounted-widget path. Keep the source ZIP for reuse. Recovered sources cannot restore versions or data no longer provided by Claude. Snapshots may differ in custom fonts, pseudo-elements, shadow DOM or nested embeds; detected unavailable content is reported. Markdown rendering is intentionally limited and does not independently typeset TeX. Existing rendered math can survive rich DOM capture.
 
 The exporter saves artifact sources, not arbitrary binary uploads or generated DOCX/XLSX/PDF files: those remain referenced in the conversation. Browser print destination, headers and footers must be configured manually.
 

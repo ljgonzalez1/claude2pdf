@@ -22,6 +22,7 @@ Export Claude conversations and versioned artifacts to a multipage PDF, using a 
 
 - Recover artifact sources and versions from the active conversation branch.
 - Render supported visual artifacts in isolated frames, then flatten them for pagination.
+- Print mounted `show_widget` diagrams in their current state, keeping switches, values, controls and a static animation frame without reloading the widget.
 - Keep available source and diagnostics when a preview fails.
 - Check message, expansion, artifact and resource completeness before automatic printing.
 - Download original artifact sources and a version manifest from the preview.
