@@ -1,6 +1,6 @@
 # Print a Claude chat — v10
 
-**Console script:** [`print-cloud-chat.js`](./print-cloud-chat.js). Paste the entire file into the developer console of the Claude conversation. Edit the configuration at the bottom before pasting. A separate preview opens, and the print dialog appears automatically when the selected export is complete.
+**Console script:** [`print_chat.js`](./print_chat.js). Paste the entire file into the developer console of the Claude conversation. Edit the configuration at the bottom before pasting. A separate preview opens, and the print dialog appears automatically when the selected export is complete.
 
 Choose **Save as PDF**, disable the browser's **Headers and footers**, and enable **Background graphics**. A4 with 5 mm margins remains the default. No screen-sharing, recording, or display-capture permission is requested.
 
@@ -214,6 +214,6 @@ The exporter saves artifact sources, not arbitrary binary uploads or generated D
 
 ## Standalone script
 
-`print-cloud-chat.js` is the complete, directly editable console script. No build step, Node.js installation or additional repository files are required to run it. The optional rendering libraries described above are loaded only when needed.
+`print_chat.js` is the complete, directly editable console script. No build step, Node.js installation or additional repository files are required to run it. The optional rendering libraries described above are loaded only when needed.
 
 See [third-party notices](../THIRD_PARTY_NOTICES.md) for the bundled Markdown renderer's MIT license and design references.
