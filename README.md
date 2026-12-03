@@ -27,7 +27,7 @@ Export Claude conversations and versioned artifacts to a multipage PDF, using a 
 - Check message, expansion, artifact and resource completeness before automatic printing.
 - Download original artifact sources and a version manifest from the preview.
 
-[Options, dependencies, limits and tests](./Claude%20printing%20script/README.md).
+[Options, dependencies and limits](./Claude%20printing%20script/README.md).
 
 ## Other stuff...
 
