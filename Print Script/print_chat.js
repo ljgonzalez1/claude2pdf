@@ -1,22 +1,11 @@
 /*
- * Claude2PDF v10 — conversation recovery, versioned artifacts and PDF export.
- * Edit the options in the call at the END of this file, then paste the
- * entire file into DevTools Console while a Claude chat is open.
- * Printing starts automatically after pasting and pressing Enter.
- *
- * Help (after loading):     printClaudePDF.help();
- * Validate (after loading): printClaudePDF.validate({ page: 'A4', retries: 2 });
- * Cancel an active scan:    cancelClaudePDF();
- *
- * Defaults: portrait A4, white page, 5 mm margins, one H1 title.
- * IMPORTANT: Browser-generated headers, footers and page numbers must be
- * disabled manually in the print dialog (More settings > Headers and footers).
- * Never requests screen sharing, screen recording, or display capture.
- * Reads Claude's conversation API with the existing session; DOM capture is
- * retained for rich formatting and expanded content. Artifacts are reconstructed
- * and printed as static, paginable documents. HTML/React run in isolated frames.
- * Optional React and Mermaid runtimes load from pinned public CDNs. Source
- * archives are created locally; conversation contents are never uploaded.
+ * Claude2PDF v11-pixels: chat export with widget screenshots.
+ * Edit the options at the end, then paste this file into the Claude console.
+ * In the preview, click "Select Claude tab" and choose the original chat tab.
+ * Captures are processed locally, without audio or a recorded video file.
+ * Optional artifact runtimes load from pinned CDNs in isolated frames.
+ * In the print dialog, disable headers/footers and enable background graphics.
+ * Help: printClaudePDF.help();  Cancel: cancelClaudePDF();
  */
 (() => {
   'use strict';
@@ -40,6 +29,8 @@
     expandRetries: 3,
     maxExpansionClicks: 18000,
     captureArtifacts: true,
+    capturePixels: false,
+    pixelSettle: 500,
     artifactWait: 15000,
     artifactSettle: 300,
     artifactVersions: 'latest',
@@ -81,7 +72,9 @@
     expandWait: { accepted: 'integer 0..60000 (milliseconds)', test: integer(0, 60000), meaning: 'Wait for this much DOM quiet before looking for more nested controls or capturing a message.' },
     expandRetries: { accepted: 'integer 0..10', test: integer(0, 10), meaning: 'Additional attempts per control if a click produces no expansion progress.' },
     maxExpansionClicks: { accepted: 'integer 0..100000', test: integer(0, 100000), meaning: 'Maximum total expansion clicks.' },
-    captureArtifacts: { accepted: 'true | false', test: boolean, meaning: 'Recover versioned artifact sources and accessible rendered state; no screen-sharing permissions.' },
+    capturePixels: { accepted: 'true | false', test: boolean, meaning: 'Capture widgets as PNGs. Select a tab once per export.' },
+    pixelSettle: { accepted: 'integer 0..10000 (milliseconds)', test: integer(0,10000), meaning: 'Wait before each screenshot.' },
+    captureArtifacts: { accepted: 'true | false', test: boolean, meaning: 'Include artifact sources and previews.' },
     artifactWait: { accepted: 'integer 0..60000 (milliseconds)', test: integer(0, 60000), meaning: 'Maximum time per isolated artifact renderer; a timeout is reported as incomplete.' },
     artifactSettle: { accepted: 'integer 0..10000 (milliseconds)', test: integer(0,10000), meaning: 'Required DOM quiet after artifact fonts and images load.' },
     artifactVersions: { accepted: '"latest" | "all"', test: v=>['latest','all'].includes(v), meaning: 'Print and archive the latest artifact versions or every reconstructed version.' },
@@ -371,6 +364,7 @@
         // Avoid clicking both a stretched row wrapper and its actual trigger.
         if (!el.matches('button,[role="button"]') && el.querySelector(TOGGLE)) return false;
         const label = safeText(el.getAttribute('aria-label') || el.textContent);
+        // Match Claude's English and Spanish UI labels.
         if (/^(mostrar (más|todo|pasos)|ver más|expandir|desplegar|show more|view more|see more|expand all|more steps)(\b|$)/i.test(label)) {
           return el.matches(TOGGLE);
         }
@@ -471,28 +465,61 @@
     }
   }
 
+  // Freeze readable pixels while the source document and its blob URLs exist.
+  // Cross-origin images may taint a canvas; keep their absolute URL instead.
+  // This helper is also serialized into the isolated artifact renderer.
+  function staticImageSource(image) {
+    const src = image.currentSrc || image.src || '';
+    if (!image.complete || !image.naturalWidth || /^data:image\//i.test(src)) return src;
+    try {
+      const canvas = image.ownerDocument.createElement('canvas');
+      canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      if (!context) return src;
+      context.drawImage(image, 0, 0);
+      const data = canvas.toDataURL('image/png');
+      return data.startsWith('data:image/png;') ? data : src;
+    } catch (_) { return src; }
+  }
+
   // Original visual elements, including Claude's rounded file cards and SVGs.
   function cloneMessage(source, kind) {
     const cloned = source.cloneNode(true);
     const originals = source.querySelectorAll('img');
     cloned.querySelectorAll('img').forEach((img, i) => {
-      const src = originals[i]?.currentSrc || originals[i]?.src;
+      const src = originals[i] && staticImageSource(originals[i]);
       if (src) img.setAttribute('src', src);
       img.removeAttribute('srcset'); img.removeAttribute('sizes');
       img.setAttribute('loading', 'eager'); img.setAttribute('decoding', 'sync');
     });
     const rawCanvases = source.querySelectorAll('canvas');
     cloned.querySelectorAll('canvas').forEach((canvas, i) => {
+      if(canvas.hasAttribute('data-cp-pixel-key')) {
+        const placeholder=document.createElement('div');
+        placeholder.setAttribute('data-cp-pixel-key',canvas.getAttribute('data-cp-pixel-key'));
+        canvas.replaceWith(placeholder);return;
+      }
       try {
         const image = document.createElement('img');
         image.src = rawCanvases[i].toDataURL('image/png');
+        if (!image.src.startsWith('data:image/png;')) throw Error('Empty canvas');
+        image.width = rawCanvases[i].width; image.height = rawCanvases[i].height;
         image.alt = rawCanvases[i].getAttribute('aria-label') || 'Chart';
         image.className = 'cp-snapshot';
         canvas.replaceWith(image);
-      } catch (e) { /* keep canvas, marked as unavailable below */ }
+      } catch (_) {
+        const warning = document.createElement('span');
+        warning.setAttribute('data-cp-missing-image', '');
+        warning.textContent = '[Canvas image could not be captured]'; canvas.replaceWith(warning);
+      }
     });
     cloned.querySelectorAll('script,style,noscript,video,audio,object,embed').forEach(el => {
       if (el.matches('video')) {
+        if(el.hasAttribute('data-cp-pixel-key')) {
+          const placeholder=document.createElement('div');
+          placeholder.setAttribute('data-cp-pixel-key',el.getAttribute('data-cp-pixel-key'));
+          el.replaceWith(placeholder);return;
+        }
         const image = document.createElement('img');
         image.alt = 'Video preview';
         image.src = el.poster || '';
@@ -511,6 +538,18 @@
     ].join(',')).forEach(el => el.remove());
     // Keep file cards in their original markup; remove only their action controls.
     cloned.querySelectorAll('button,[role="button"]').forEach(el => {
+      // Image thumbnails and rendered artifacts are often clickable wrappers.
+      // Keep their visual children without retaining the interactive button.
+      if (el.querySelector('img,picture,canvas,iframe,svg[role="img"],svg text,[data-cp-missing-image],[data-cp-pixel-key]')) {
+        const wrapper = document.createElement('div');
+        for (const attr of [...el.attributes]) {
+          if (!['role','tabindex','type','disabled','data-cds-row-toggle','data-cds-row-toggle-stretched'].includes(attr.name) && !attr.name.toLowerCase().startsWith('on')) {
+            wrapper.setAttribute(attr.name, attr.value);
+          }
+        }
+        wrapper.classList.add('cp-visual-wrapper');
+        wrapper.append(...el.childNodes); el.replaceWith(wrapper); return;
+      }
       // A role=button wrapper can contain its entire expanded panel. Preserve
       // that content instead of deleting it together with the trigger.
       if (el.localName !== 'button' && el.getAttribute('aria-expanded') === 'true' &&
@@ -613,6 +652,12 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
 .cp-entry :is([data-code-line-group],.code-line) {break-inside:avoid!important;}
 .cp-entry :is(img,canvas,video) {max-width:100%!important;height:auto;object-fit:contain!important;}
 .cp-entry img {max-height:245mm!important;}
+.cp-entry .cp-visual-wrapper {display:block!important;visibility:visible!important;}
+.cp-pixel-figure {display:block!important;width:100%!important;max-width:100%!important;margin:10px 0!important;
+  padding:0!important;break-inside:avoid!important;page-break-inside:avoid!important;}
+.cp-pixel-snapshot {display:block!important;position:static!important;width:100%!important;max-width:100%!important;
+  height:auto!important;max-height:245mm!important;object-fit:contain!important;}
+.cp-pixel-figure figcaption {font:11px/1.4 Arial,sans-serif;margin-top:5px;color:${muted};}
 .cp-entry svg {max-width:100%!important;}
 .cp-entry :is(img,figure,[data-testid="file-card-block"],tr,.cp-artifact) {
   break-inside:avoid!important;page-break-inside:avoid!important; }
@@ -1448,7 +1493,7 @@ return self.ArtifactMD; })();
         !actual.includes(expected.slice(0,120)) && !expected.includes(actual.slice(0,120))))) {
         return {verified:false,reason:'The saved conversation branch does not match the visible messages. DOM content was retained.'};
       }
-      const source=found?.expansion.complete ? found : {...apiMessage(message,doc,api.model,cfg.captureArtifacts),
+      const source=found && (found.expansion.complete || found.pixelCaptures?.length) ? found : {...apiMessage(message,doc,api.model,cfg.captureArtifacts),
         expansion:{complete:true,remaining:0},embedded:{attempted:0,frozen:0,unavailable:0}};
       merged.push({...source,idx:i,messageId:id});
     }
@@ -1467,6 +1512,17 @@ return self.ArtifactMD; })();
       if(label.startsWith('Image reference')) section.setAttribute('data-cp-missing-image','');
       section.append(title,code); body.append(section);
     };
+    const files = [...(message.files || []), ...(message.attachments || [])], usedFiles = new Set();
+    const appendImage = (url, label, reference) => {
+      try {
+        const absolute = new URL(url || '', location.href);
+        if (!url || (!['http:','https:','blob:'].includes(absolute.protocol) &&
+            !/^data:image\/(?:png|jpeg|gif|webp|avif|svg\+xml);/i.test(url))) throw Error('Unsupported image URL');
+        const image = doc.createElement('img');
+        image.src = absolute.href; image.alt = label || 'Conversation image';
+        image.loading = 'eager'; image.decoding = 'sync'; body.append(image);
+      } catch (_) { pre('Image reference (not recovered)', reference); }
+    };
     for (const block of blocks) {
       if (!Core.record(block)) continue;
       if (block.type==='text') {
@@ -1483,18 +1539,21 @@ return self.ArtifactMD; })();
         p.textContent=captureArtifacts ? `Artifact: ${Core.inputOf(block)?.title || Core.inputOf(block)?.id || 'source in the artifacts appendix'}` : '[Artifact omitted by export options]';
         body.append(p);
       } else if (block.type==='image') {
-        const file=(message.files || []).find(x=>x.file_uuid===block.file_uuid);
-        const url=file?.preview_asset?.url || file?.preview_url || block.source?.url;
-        if (url) {
-          try {
-            const absolute=new URL(url,location.origin);
-            if (absolute.origin!==location.origin) throw Error('untrusted image origin');
-            const image=doc.createElement('img'); image.src=absolute.href; image.alt=file?.file_name || 'Conversation image'; body.append(image);
-          } catch (_) { pre('Image reference (not recovered)',block); }
-        } else { pre('Image reference (not recovered)',block); body.lastElementChild.setAttribute('data-cp-missing-image',''); }
+        const file = block.file_uuid && files.find(x=>[x.file_uuid,x.uuid,x.id].includes(block.file_uuid));
+        if (file) usedFiles.add(file);
+        const source = block.source;
+        const url = source?.type === 'base64' && /^image\/(?:png|jpeg|gif|webp|avif|svg\+xml)$/i.test(source.media_type || '')
+          ? `data:${source.media_type};base64,${source.data || ''}`
+          : file?.preview_asset?.url || file?.preview_url || source?.url;
+        appendImage(url, file?.file_name, block);
       } else pre(Core.isToolUse(block) ? `Tool: ${block.name || 'unknown'}` : Core.isToolResult(block) ? 'Tool result' : `Content: ${block.type || 'unknown'}`,block);
     }
-    for (const file of [...(message.attachments || []),...(message.files || [])]) {
+    for (const file of files) {
+      if (!usedFiles.has(file) && (file.file_kind==='image' || /^image\//i.test(file.content_type || file.mime_type || ''))) {
+        appendImage(file.preview_asset?.url || file.preview_url || file.url, file.file_name, file);
+        usedFiles.add(file);
+        if (!file.extracted_content && !file.extracted_text) continue;
+      }
       if (file.extracted_content || file.extracted_text) pre(file.file_name || 'Attachment',file.extracted_content || file.extracted_text);
       else if (file.file_name) { const p=doc.createElement('p'); p.textContent=`File: ${file.file_name}`; body.append(p); }
     }
@@ -1509,7 +1568,8 @@ return self.ArtifactMD; })();
   // the parent before a snapshot can become part of the printable document.
   function snapshotDocument(doc, rootOverride) {
     const root=rootOverride || doc.body || doc.documentElement, errors=[], view=doc.defaultView;
-    const copy=root.cloneNode(true), originals=[root,...root.querySelectorAll('*')], clones=[copy,...copy.querySelectorAll('*')];
+    let copy=root.cloneNode(true);
+    const originals=[root,...root.querySelectorAll('*')], clones=[copy,...copy.querySelectorAll('*')];
     const properties=['display','box-sizing','position','top','right','bottom','left','float','clear',
       'width','height','min-width','min-height','max-width','max-height','margin','padding','border','border-radius',
       'background','background-color','background-image','background-size','background-position','background-repeat',
@@ -1531,11 +1591,20 @@ return self.ArtifactMD; })();
       if (source.localName==='canvas') {
         try {
           const image=doc.createElement('img'); image.src=source.toDataURL('image/png'); image.width=source.width; image.height=source.height;
-          image.style.cssText=target.style.cssText; image.alt=source.getAttribute('aria-label') || 'Artifact graphic'; target.replaceWith(image);
-        } catch (_) { errors.push('An artifact canvas could not be frozen.'); }
+          if (!image.src.startsWith('data:image/png;')) throw Error('Empty canvas');
+          image.style.cssText=target.style.cssText; image.alt=source.getAttribute('aria-label') || 'Artifact graphic';
+          if (target===copy) copy=image; else target.replaceWith(image);
+        } catch (_) {
+          errors.push('An artifact canvas could not be frozen.');
+          const warning=doc.createElement('span'); warning.setAttribute('data-cp-missing-image','');
+          warning.textContent='[Canvas image could not be captured]';
+          if(target===copy)copy=warning;else target.replaceWith(warning);
+        }
       } else if (source.localName==='img') {
-        target.src=source.currentSrc || source.src; target.removeAttribute('srcset'); target.removeAttribute('sizes');
+        target.src=staticImageSource(source); target.removeAttribute('srcset'); target.removeAttribute('sizes');
+        target.loading='eager'; target.decoding='sync';
         if (!source.complete || !source.naturalWidth) errors.push('An artifact image did not load.');
+        else if (/^blob:/i.test(target.src)) errors.push('An artifact image could not be embedded before its temporary frame closed.');
       } else if (source.matches('input,textarea,select')) {
         if (source.localName==='input') { target.setAttribute('value',source.value); target.toggleAttribute('checked',source.checked); }
         else if (source.localName==='textarea') target.textContent=source.value;
@@ -1553,8 +1622,14 @@ return self.ArtifactMD; })();
     }
     if(background==='transparent' || /^rgba\([^)]*,\s*0\)$/.test(background)) background='#ffffff';
     copy.style.backgroundColor=background;
-    const wrapper=doc.createElement('div'); wrapper.style.cssText=copy.style.cssText;
-    while(copy.firstChild) wrapper.append(copy.firstChild);
+    const wrapper=doc.createElement('div');
+    if(copy.matches('body,html')) {
+      wrapper.style.cssText=copy.style.cssText;
+      while(copy.firstChild) wrapper.append(copy.firstChild);
+    } else {
+      wrapper.style.cssText='display:block;max-width:100%;overflow:visible';
+      wrapper.append(copy);
+    }
     return {html:wrapper.outerHTML, errors, text:root.textContent || ''};
   }
 
@@ -1613,8 +1688,12 @@ return self.ArtifactMD; })();
       } while(Date.now()<deadline);
       observer.disconnect();
       if(Date.now()>=deadline) errors.push('The artifact did not reach a stable, loaded state before the timeout.');
-      const snapshot=takeSnapshot(document);
-      send({ok:true,html:snapshot.html,errors:[...errors,...snapshot.errors]});
+      if(config.pixels) {
+        send({ok:true,ready:true,height:Math.max(1,Math.ceil(document.body.getBoundingClientRect().height)),errors});
+      } else {
+        const snapshot=takeSnapshot(document);
+        send({ok:true,html:snapshot.html,errors:[...errors,...snapshot.errors]});
+      }
     } catch(error) {send({ok:false,error:error.message || String(error),errors});}
   }
 
@@ -1626,10 +1705,10 @@ return self.ArtifactMD; })();
     return root;
   }
 
-  function sandboxHTML(artifact,cfg,token) {
+  function sandboxHTML(artifact,cfg,token,pixels=false) {
     const nonce=[...document.querySelectorAll('script[nonce]')].map(script=>script.nonce).find(Boolean) || '';
     const config={token,source:artifact.content,kind:artifact.kind,libraries:cfg.artifactLibraries,
-      scripts:cfg.artifactScripts,light:cfg.light,wait:cfg.artifactWait,settle:cfg.artifactSettle,nonce};
+      scripts:cfg.artifactScripts,light:cfg.light,wait:cfg.artifactWait,settle:cfg.artifactSettle,nonce,pixels};
     const js=value=>JSON.stringify(value).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
     const parsed=new DOMParser().parseFromString(artifact.kind==='html' ? artifact.content : '<!doctype html><html><head></head><body></body></html>','text/html');
     parsed.querySelectorAll('base,meta[http-equiv],iframe,object,embed').forEach(el=>el.remove());
@@ -1657,14 +1736,14 @@ return self.ArtifactMD; })();
     policy.after(monitor);
     const style=parsed.createElement('style'); style.textContent='html,body{margin:0;min-height:0;height:auto;overflow:visible}body{font-family:Arial,sans-serif}'; parsed.head.append(style);
     const boot=parsed.createElement('script');
-    boot.textContent=`(${artifactSandbox.toString()})(${js(config)},${snapshotDocument.toString()});`;
+    boot.textContent=`{const staticImageSource=(${staticImageSource.toString()});(${artifactSandbox.toString()})(${js(config)},${snapshotDocument.toString()});}`;
     parsed.body.append(boot);
     if(nonce) parsed.querySelectorAll('script,style').forEach(element=>element.setAttribute('nonce',nonce));
     return '<!doctype html>\n'+parsed.documentElement.outerHTML;
   }
 
-  function renderSandbox(artifact,target,cfg,signal) {
-    const doc=target.ownerDocument, view=doc.defaultView;
+  function renderSandbox(artifact,target,cfg,signal,pixels=null) {
+    const doc=pixels?document:target.ownerDocument, view=doc.defaultView;
     return new Promise(resolve=>{
       const frame=doc.createElement('iframe');
       frame.setAttribute('sandbox','allow-scripts');
@@ -1673,9 +1752,20 @@ return self.ArtifactMD; })();
       let done=false;
       const finish=result=>{if(done)return;done=true;clearTimeout(timer);view.removeEventListener('message',receive);signal.removeEventListener('abort',abort);frame.remove();resolve(result)};
       const abort=()=>finish({ok:false,error:'Export canceled.',errors:[]});
-      const receive=event=>{
+      let receiving=false;
+      const receive=async event=>{
+        if(done || receiving)return;
         if(event.source!==frame.contentWindow || event.data?.type!=='claude-pdf-artifact' || event.data.token!==token) return;
-        if(event.data.ok && typeof event.data.html==='string' && event.data.html.length<50000000) {
+        if(pixels && event.data.ok && event.data.ready===true) {
+          receiving=true;
+          try {
+            if(Number.isFinite(event.data.height) && event.data.height>0)frame.style.height=`${Math.ceil(event.data.height)}px`;
+            const shot=await pixels.captureElement(frame,artifact.title);
+            if(done)return;
+            target.append(pixelFigure(target.ownerDocument,shot));
+            finish({ok:true,errors:Array.isArray(event.data.errors)?event.data.errors.map(String):[]});
+          } catch(error) {finish({ok:false,error:error.message || String(error),errors:[]})}
+        } else if(event.data.ok && typeof event.data.html==='string' && event.data.html.length<50000000) {
           try {shadowSnapshot(target,event.data.html);finish({ok:true,errors:Array.isArray(event.data.errors)?event.data.errors.map(String):[]});}
           catch(error){finish({ok:false,error:error.message,errors:[]})}
         } else finish({ok:false,error:typeof event.data.error==='string'?event.data.error:'The artifact renderer returned an invalid snapshot.',errors:[]});
@@ -1683,7 +1773,7 @@ return self.ArtifactMD; })();
       view.addEventListener('message',receive);
       signal.addEventListener('abort',abort,{once:true});
       const timer=setTimeout(()=>finish({ok:false,error:'Artifact rendering timed out.',errors:[]}),cfg.artifactWait);
-      frame.srcdoc=sandboxHTML(artifact,cfg,token); doc.body.append(frame);
+      frame.srcdoc=sandboxHTML(artifact,cfg,token,!!pixels); doc.body.append(frame);
       if(signal.aborted) abort();
     });
   }
@@ -1807,7 +1897,7 @@ return self.ArtifactMD; })();
     } catch(error) {restore();throw error;}
   }
 
-  async function renderArtifacts(doc,main,model,cfg,signal,status,liveWidgets=[]) {
+  async function renderArtifacts(doc,main,model,cfg,signal,status,liveWidgets=[],pixels=null) {
     const selected=cfg.artifactVersions==='all' ? model?.versions || [] : model?.latest || [];
     const results=[], appendix=doc.createElement('section'); appendix.className='cp-artifacts';
     if(selected.length) {const heading=doc.createElement('h1');heading.textContent='Artifacts';appendix.append(heading);main.append(appendix)}
@@ -1823,7 +1913,13 @@ return self.ArtifactMD; })();
       if(cfg.artifactMode!=='source' && i>=cfg.maxArtifactPreviews) {result.complete=false;result.errors.push('Artifact preview limit reached.');artifactSource(section,artifact);continue;}
       const target=doc.createElement('div');target.className='cp-artifact-view';section.append(target);
       const live=liveWidgets.find(widget=>widget.artifactId===artifact.id && widget.version===artifact.version);
+      const latest=model?.latest.find(item=>item.id===artifact.id);
+      const captured=latest?.version===artifact.version?pixels?.findArtifact(artifact):null;
       if(cfg.artifactMode==='source' || artifact.partial) artifactSource(target,artifact);
+      else if(captured) {
+        target.textContent='Captured image included in the conversation.';
+        result.rendered=true;result.snapshotState='captured-widget';result.printMethod='inline-png';
+      }
       else if(live && typeof document.body.moveBefore==='function') {
         target.classList.add('cp-live-widget-slot');target.setAttribute('data-cp-live-widget',live.key);
         target.textContent='The current interactive widget state will be included when printing.';
@@ -1832,7 +1928,8 @@ return self.ArtifactMD; })();
       else if(artifact.kind==='markdown') {appendMarkdown(target,artifact.content);result.rendered=true;}
       else if(artifact.kind==='code') {artifactSource(target,artifact);result.rendered=true;}
       else {
-        const render=await renderSandbox(artifact,target,cfg,signal);
+        const render=await renderSandbox(artifact,target,cfg,signal,pixels);
+        if(pixels && render.ok)result.printMethod='source-png';
         if(artifact.widget)result.snapshotState='source-initial-state';
         result.rendered=render.ok;result.errors.push(...(render.errors || []));
         if(!render.ok) {result.errors.push(render.error);artifactSource(target,artifact)}
@@ -1908,7 +2005,7 @@ return self.ArtifactMD; })();
           if(!frame.contentDocument?.body) throw Error('The visible artifact panel is on another origin and no source was recovered.');
           const snapshot=snapshotDocument(frame.contentDocument), target=doc.createElement('div');shadowSnapshot(target,snapshot.html);section.append(target);problems.push(...snapshot.errors);
         } catch(error) {problems.push(error.message);const p=doc.createElement('p');p.textContent=error.message;section.append(p);}
-      } else if(panel.textContent.trim()) {
+      } else if(panel.textContent.trim() || panel.querySelector('img,canvas,svg,picture')) {
         const snapshot=snapshotDocument(document,panel), content=doc.createElement('div');
         shadowSnapshot(content,snapshot.html);section.append(content);problems.push(...snapshot.errors);
       }
@@ -1918,24 +2015,286 @@ return self.ArtifactMD; })();
   }
 
   function imageElements(root) {
-    const result=[...root.querySelectorAll('img')];
-    for(const element of root.querySelectorAll('*')) if(element.shadowRoot) result.push(...imageElements(element.shadowRoot));
+    const result=[...(root.matches?.('img') ? [root] : []),...root.querySelectorAll('img')];
+    for(const element of [root,...root.querySelectorAll('*')]) if(element.shadowRoot) result.push(...imageElements(element.shadowRoot));
     return result;
   }
 
   async function settleImages(main,cfg,signal) {
     const images=imageElements(main);
-    await Promise.race([
-      Promise.allSettled(images.map(image=>new Promise(resolve=>{
+    await new Promise(resolve=>{
+      const pending=new Set(), listeners=[];
+      const finish=()=>{
+        clearTimeout(timer);signal.removeEventListener('abort',finish);
+        for(const [image,done] of listeners) {
+          image.removeEventListener('load',done);image.removeEventListener('error',done);
+        }
+        resolve();
+      };
+      const timer=setTimeout(finish,cfg.imageWait);
+      signal.addEventListener('abort',finish,{once:true});
+      for(const image of images) {
         image.loading='eager';
-        if(image.complete) return resolve();
-        const done=()=>{image.removeEventListener('load',done);image.removeEventListener('error',done);signal.removeEventListener('abort',done);resolve()};
-        image.addEventListener('load',done,{once:true});image.addEventListener('error',done,{once:true});signal.addEventListener('abort',done,{once:true});
-      }))),delay(cfg.imageWait)
-    ]);
+        if(image.complete)continue;
+        pending.add(image);
+        const done=()=>{pending.delete(image);if(!pending.size)finish()};
+        listeners.push([image,done]);image.addEventListener('load',done,{once:true});image.addEventListener('error',done,{once:true});
+      }
+      if(!pending.size || signal.aborted)finish();
+    });
     return {failed:images.filter(image=>image.complete && !image.naturalWidth).length,
       pending:images.filter(image=>!image.complete).length};
   }
+
+  // Real tab pixels. DOM serialization cannot read opaque or cross-origin
+  // frames; getDisplayMedia obtains those pixels through the browser's picker.
+  function pixelCrop(rect, viewportWidth, viewportHeight, frameWidth, frameHeight) {
+    const values=[rect.left,rect.top,rect.width,rect.height,viewportWidth,viewportHeight,frameWidth,frameHeight];
+    if(!values.every(Number.isFinite) || values.some((n,i)=>i>=2 && n<=0)) throw Error('Invalid capture dimensions.');
+    if(rect.left < -1 || rect.top < -1 || rect.left+rect.width > viewportWidth+1 || rect.top+rect.height > viewportHeight+1) {
+      throw Error('The visual element did not fit in the captured viewport.');
+    }
+    const scaleX=frameWidth/viewportWidth, scaleY=frameHeight/viewportHeight;
+    const x=Math.max(0,Math.floor(rect.left*scaleX)), y=Math.max(0,Math.floor(rect.top*scaleY));
+    const right=Math.min(frameWidth,Math.ceil((rect.left+rect.width)*scaleX));
+    const bottom=Math.min(frameHeight,Math.ceil((rect.top+rect.height)*scaleY));
+    if(right<=x || bottom<=y)throw Error('The visual element has no capturable pixels.');
+    return {x,y,width:right-x,height:bottom-y};
+  }
+
+  function pixelFigure(doc, shot) {
+    const figure=doc.createElement('figure');figure.className='cp-pixel-figure';
+    if(!shot.ok) {
+      figure.setAttribute('data-cp-missing-image','');
+      figure.classList.add('cp-warning','cp-persistent-warning');
+      figure.textContent=`[Capture unavailable: ${shot.title || 'visual element'}] ${shot.error}`;
+      return figure;
+    }
+    const image=doc.createElement('img');image.className='cp-pixel-snapshot';
+    image.src=shot.png;image.alt=shot.title || 'Captured interactive element';
+    image.width=shot.width;image.height=shot.height;image.loading='eager';image.decoding='sync';
+    const caption=doc.createElement('figcaption');caption.textContent=shot.title || 'Interactive element — static capture';
+    figure.append(image,caption);return figure;
+  }
+
+  async function startPixelCapture(out,progressRoot,cfg,signal,status) {
+    if(!out.navigator?.mediaDevices?.getDisplayMedia) {
+      throw Error('Tab capture is unavailable in this browser. Use Chrome/Edge on HTTPS, or set capturePixels:false for DOM-only export.');
+    }
+    const video=document.createElement('video');video.muted=true;video.playsInline=true;
+    const shots=new Map(), orphanKeys=new WeakMap();let orphanIndex=0, closed=false;
+    let stream=null, track=null;
+    const close=()=>{
+      if(closed)return;closed=true;
+      signal.removeEventListener('abort',close);
+      for(const item of stream?.getTracks() || [])item.stop();
+      video.srcObject=null;video.remove();
+    };
+    signal.addEventListener('abort',close,{once:true});
+    const gate=out.document.createElement('div');
+    const explanation=out.document.createElement('p');
+    explanation.textContent='Select the original Claude chat tab, not this preview. Keep it open while scanning. Captures stay local.';
+    const button=out.document.createElement('button');button.type='button';
+    button.setAttribute('data-cp-capture-start','');button.textContent='Select Claude tab';
+    const errorText=out.document.createElement('p');errorText.style.color='#9b1c1c';
+    gate.append(explanation,button,errorText);progressRoot.append(gate);
+    status('Click "Select Claude tab" to start.','capture');
+    try {
+      await new Promise((resolve,reject)=>{
+        let finished=false;
+        const abort=()=>{if(finished)return;finished=true;gate.remove();signal.removeEventListener('abort',abort);reject(Error('Export canceled.'))};
+        signal.addEventListener('abort',abort,{once:true});
+        button.addEventListener('click',async()=>{
+          if(finished || button.disabled)return;
+          button.disabled=true;errorText.textContent='';
+          let selected=null;
+          try {
+            // Call before awaiting to retain the click's user activation.
+            selected=await out.navigator.mediaDevices.getDisplayMedia({
+              video:{displaySurface:'browser',width:{ideal:3840},height:{ideal:2160},frameRate:{ideal:8,max:15}},
+              audio:false,preferCurrentTab:false,selfBrowserSurface:'exclude',
+              surfaceSwitching:'exclude',monitorTypeSurfaces:'exclude'
+            });
+            if(finished || signal.aborted || closed) {selected.getTracks().forEach(item=>item.stop());return;}
+            const selectedTrack=selected.getVideoTracks()[0];
+            if(!selectedTrack)throw Error('No video track was returned.');
+            const surface=selectedTrack.getSettings?.().displaySurface;
+            if(surface && surface!=='browser')throw Error('Choose a browser tab, not a screen or window.');
+            stream=selected;track=selectedTrack;video.srcObject=stream;
+            await video.play();
+            if(finished || signal.aborted || closed) {selected.getTracks().forEach(item=>item.stop());return;}
+            finished=true;signal.removeEventListener('abort',abort);gate.remove();resolve();
+          } catch(error) {
+            for(const item of selected?.getTracks() || [])item.stop();
+            stream=null;track=null;video.srcObject=null;
+            if(finished || signal.aborted || closed)return;
+            errorText.textContent='Capture failed: '+(error.message || error)+' Retry or cancel.';
+            button.disabled=false;
+          }
+        });
+        if(signal.aborted)abort();
+      });
+    } catch(error) {close();throw error;}
+
+    const assertLive=()=>{
+      if(closed || signal.aborted || out.closed)throw Error('Export canceled.');
+      if(track.readyState==='ended')throw Error('Tab capture ended before scanning finished.');
+    };
+    const captureElement=async(element,title='Interactive element')=>{
+      assertLive();
+      if(element.ownerDocument!==document || !element.isConnected)throw Error('The visual element was unloaded before capture.');
+      const rect=element.getBoundingClientRect();
+      if(rect.width<2 || rect.height<2)throw Error('The visual element has no visible area.');
+      if(innerWidth<160 || innerHeight<160)throw Error('Enlarge Claude or undock DevTools before capturing.');
+      if(element.localName==='iframe' && typeof document.body.moveBefore!=='function') {
+        throw Error('This browser lacks Element.moveBefore; it cannot move a live iframe without restarting it. Use a recent Chrome/Edge.');
+      }
+      const originalStyle=element.getAttribute('style'), originalLoading=element.getAttribute('loading');
+      const placeholder=document.createElement('div');placeholder.style.cssText=`width:${rect.width}px;height:${rect.height}px;flex:none`;
+      const overlay=document.createElement('div');overlay.setAttribute('data-cp-pixel-overlay','');
+      overlay.style.cssText='all:initial!important;display:block!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;border:0!important;background:#fff!important;overflow:hidden!important;z-index:2147483647!important;pointer-events:none!important;visibility:visible!important;opacity:1!important;';
+      const marker=document.createElement('canvas');marker.width=32;marker.height=8;
+      marker.setAttribute('data-cp-capture-marker','');
+      marker.style.cssText='all:initial!important;display:block!important;position:absolute!important;left:4px!important;top:4px!important;width:32px!important;height:8px!important;opacity:1!important;visibility:visible!important;';
+      const palette=Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>32+Math.round(n*191/255));
+      const markerContext=marker.getContext('2d');
+      for(let n=0;n<4;n++) {markerContext.fillStyle=`rgb(${palette.slice(n*3,n*3+3).join(',')})`;markerContext.fillRect(n*8,0,8,8);}
+      const note=document.createElement('div');note.textContent='Capturing: '+title;
+      note.style.cssText='position:absolute;left:12px;bottom:8px;font:12px Arial;color:#333;';
+      const stage=document.createElement('div');stage.setAttribute('data-cp-capture-stage','');
+      const scale=Math.min(1,(innerWidth-48)/rect.width,(innerHeight-64)/rect.height);
+      stage.style.cssText=`position:absolute!important;left:${(innerWidth-rect.width*scale)/2}px!important;top:${(innerHeight-rect.height*scale)/2}px!important;width:${rect.width}px!important;height:${rect.height}px!important;transform:scale(${scale})!important;transform-origin:top left!important;overflow:visible!important;`;
+      overlay.append(marker,stage,note);document.body.append(overlay);
+      element.parentNode.insertBefore(placeholder,element);
+      let moved=false;
+      try {
+        if(typeof stage.moveBefore==='function')stage.moveBefore(element,null);else stage.append(element);
+        moved=true;
+        for(const [property,value] of Object.entries({position:'static',inset:'auto',margin:'0',width:`${rect.width}px`,height:`${rect.height}px`,
+          'min-width':'0','min-height':'0','max-width':'none','max-height':'none',display:'block',visibility:'visible',opacity:'1',transform:'none',flex:'none'})) {
+          element.style.setProperty(property,value,'important');
+        }
+        if(element.localName==='iframe')element.setAttribute('loading','eager');
+        await tick();await delay(cfg.pixelSettle);assertLive();
+        const full=document.createElement('canvas'), deadline=Date.now()+Math.max(1800,cfg.pixelSettle);
+        let matched=false;
+        do {
+          assertLive();
+          if(video.videoWidth>0 && video.videoHeight>0) {
+            full.width=video.videoWidth;full.height=video.videoHeight;
+            const context=full.getContext('2d');context.drawImage(video,0,0);
+            const box=marker.getBoundingClientRect(), rx=full.width/innerWidth, ry=full.height/innerHeight;
+            matched=true;
+            for(let n=0;n<4;n++) {
+              const x=Math.floor((box.left+(n+.5)*box.width/4)*rx), y=Math.floor((box.top+box.height/2)*ry);
+              if(x<0 || y<0 || x>=full.width || y>=full.height) {matched=false;break;}
+              const actual=context.getImageData(x,y,1,1).data;
+              if(palette.slice(n*3,n*3+3).some((expected,i)=>Math.abs(actual[i]-expected)>45)) {matched=false;break;}
+            }
+            if(matched)break;
+          }
+          await delay(120);
+        } while(Date.now()<deadline);
+        if(!matched)throw Error('Wrong tab or stale frame. Restart and select the Claude conversation.');
+        const crop=pixelCrop(element.getBoundingClientRect(),innerWidth,innerHeight,full.width,full.height);
+        const png=document.createElement('canvas');png.width=crop.width;png.height=crop.height;
+        png.getContext('2d').drawImage(full,crop.x,crop.y,crop.width,crop.height,0,0,crop.width,crop.height);
+        const data=png.toDataURL('image/png');
+        if(!data.startsWith('data:image/png;'))throw Error('The browser could not encode the captured image.');
+        return {ok:true,png:data,width:crop.width,height:crop.height,title};
+      } finally {
+        try { if(moved) {
+          const parent=placeholder.parentElement?.isConnected?placeholder.parentElement:document.body;
+          try {
+            const before=placeholder.parentElement===parent?placeholder:null;
+            if(typeof parent.moveBefore==='function')parent.moveBefore(element,before);else parent.insertBefore(element,before);
+          } finally {
+            if(originalStyle===null)element.removeAttribute('style');else element.setAttribute('style',originalStyle);
+            if(originalLoading===null)element.removeAttribute('loading');else element.setAttribute('loading',originalLoading);
+          }
+        } } finally {placeholder.remove();overlay.remove();}
+      }
+    };
+    const candidates=root=>{
+      const selector='iframe,canvas,video,svg,[role="application"],[data-testid="artifact-preview"],[data-testid="artifact-view"]';
+      const found=[...(root.matches?.(selector)?[root]:[]),...root.querySelectorAll(selector)].filter(element=>{
+        if(!visible(element))return false;
+        const r=element.getBoundingClientRect();
+        if(r.width<2 || r.height<2)return false;
+        return element.localName!=='svg' || (!element.matches('[aria-hidden="true"],[data-cds="Icon"]') && r.width>=80 && r.height>=50);
+      });
+      return found.filter(element=>!found.some(other=>other!==element && other.contains(element)));
+    };
+    const clone=async(source,kind,ownerKey='')=>{
+      const elements=candidates(source), tagged=[], captured=[];
+      const row=source.closest(ROW), index=row && rowIndex(row), id=row && messageId(row);
+      try {
+        for(let n=0;n<elements.length;n++) {
+          assertLive();const element=elements[n];
+          const title=element.getAttribute('title') || element.getAttribute('aria-label') || (element.localName==='iframe'?'Interactive artifact':'Interactive graphic');
+          const messageKey=id || (NUM(index)?`message-${index}`:ownerKey);
+          if(!messageKey && !orphanKeys.has(element))orphanKeys.set(element,`visual-${orphanIndex++}`);
+          const key=`${messageKey || orphanKeys.get(element)}:${n}:${element.localName}:${title}:${element.getAttribute('src') || ''}`;
+          let shot=shots.get(key);
+          if(!shot?.ok) {
+            status(`Capturing image ${[...shots.values()].filter(x=>x.ok).length+1}: ${title}`);
+            try {
+              if([...shots.values()].filter(item=>item.ok).length>=cfg.maxArtifactPreviews)throw Error('Artifact preview limit reached.');
+              shot=await captureElement(element,title);
+            } catch(error) {if(signal.aborted || closed)throw error;shot={ok:false,title,error:error.message || String(error)};}
+            shot={...shot,key,messageId:id || '',messageIndex:NUM(index)?index:null,tag:element.localName};shots.set(key,shot);
+          }
+          const token=`cp-pixel-${n}`, previous=element.getAttribute('data-cp-pixel-key');
+          tagged.push({element,previous});element.setAttribute('data-cp-pixel-key',token);captured.push({token,shot});
+        }
+        const node=cloneMessage(source,kind);
+        for(const {token,shot} of captured) {
+          const target=node.getAttribute('data-cp-pixel-key')===token?node:node.querySelector(`[data-cp-pixel-key="${token}"]`);
+          if(target===node) {
+            const replacement=pixelFigure(node.ownerDocument,shot);replacement.classList.add('cp-pixel-root');
+            replacement.removeAttribute('data-cp-pixel-key');
+            return {node:replacement,captures:captured.map(x=>x.shot)};
+          }
+          if(target)target.replaceWith(pixelFigure(node.ownerDocument,shot));
+          else {shot.ok=false;shot.error='The visual element could not be placed in its message.';node.append(pixelFigure(node.ownerDocument,shot));}
+        }
+        node.querySelectorAll('[data-cp-pixel-key]').forEach(element=>element.removeAttribute('data-cp-pixel-key'));
+        return {node,captures:captured.map(x=>x.shot)};
+      } finally {
+        for(const {element,previous} of tagged) {if(previous===null)element.removeAttribute('data-cp-pixel-key');else element.setAttribute('data-cp-pixel-key',previous);}
+      }
+    };
+    const findArtifact=artifact=>{
+      const normalize=value=>String(value || '').replace(/^visuali[sz]e\s*:\s*/i,'').normalize('NFKC').toLowerCase().trim();
+      const matches=[...shots.values()].filter(shot=>shot.ok &&
+        ((artifact.messageId && shot.messageId===artifact.messageId) || normalize(shot.title)===normalize(artifact.title)));
+      return matches.length===1?matches[0]:null;
+    };
+    return {captureElement,clone,findArtifact,close,
+      report:()=>[...shots.values()].map(({png,...metadata})=>metadata)};
+  }
+
+  async function capturePixelPanels(doc,main,pixels) {
+    const selector='[data-testid="artifacts-panel"],[data-testid="artifact-panel"],[data-testid="artifact-view"],[data-testid="artifact-preview"]';
+    const candidates=[...document.querySelectorAll(selector)];
+    for(const frame of document.querySelectorAll('iframe')) {
+      if(!frame.closest(ROW) && visible(frame) && /claude(?:usercontent|mcpcontent)\.com/i.test(frame.src || '')) {
+        candidates.push(frame.closest('aside,section,[role="region"]') || frame);
+      }
+    }
+    const panels=[...new Set(candidates)].filter(panel=>visible(panel) && !panel.closest(ROW))
+      .filter(panel=>!candidates.some(other=>other!==panel && other.contains(panel)));
+    const problems=[];
+    for(let n=0;n<panels.length;n++) {
+      const captured=await pixels.clone(panels[n],'assistant',`panel-${n}`);
+      const section=doc.createElement('section');section.className='cp-artifact-document';
+      const heading=doc.createElement('h2');heading.textContent='Artifact panel — static capture';
+      section.append(heading,doc.importNode(captured.node,true));main.append(section);
+      problems.push(...captured.captures.filter(shot=>!shot.ok).map(shot=>shot.error));
+    }
+    return problems;
+  }
+
 
   function downloadArtifactArchive(out,model,report,title) {
     const artifacts=report.options.artifactVersions==='all' ? model?.versions || [] : model?.latest || [];
@@ -2008,7 +2367,7 @@ return self.ArtifactMD; })();
     }
 
     // Open the loading tab synchronously to preserve the browser user gesture.
-    // There are no screen-share calls, permission dialogs or camera requests.
+    // Pixel mode starts only from the explicit capture button in this tab.
     const out = window.open('', '_blank');
     if (!out) throw Error('Popup blocked. Allow popups for claude.ai and try again.');
     const doc = out.document;
@@ -2018,8 +2377,8 @@ return self.ArtifactMD; })();
     doc.open();
     doc.write('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Preparing PDF</title></head>' +
       '<body><section id="cp-status"></section><main id="claude-pdf"></main></body></html>');
-    doc.close(); doc.title = `${title} - Claude`;
-    doc.documentElement.lang = document.documentElement.lang || "en";
+    doc.close(); doc.title = `${title} - PDF preview`;
+    doc.documentElement.lang = 'en';
     // Keep the loading view separate from the printable DOM. An isolated
     // stylesheet prevents Claude's copied CSS from restyling the status table.
     const progressHost = doc.getElementById('cp-status');
@@ -2154,14 +2513,19 @@ return self.ArtifactMD; })();
     function assertRunning() {
       if (cancel || out.closed) throw Error('Export canceled.');
     }
+    let pixels=null;
     try {
+    if(cfg.captureArtifacts && cfg.capturePixels) {
+      pixels=await startPixelCapture(out,progressRoot,cfg,stop.signal,status);
+      assertRunning();
+    }
     status('Recovering conversation data and artifact versions…');
     const api = await readConversation(cfg, stop.signal);
     assertRunning();
     expectedFromApi=api.model?.messages.length || 0;
     apiState=api.model ? 'Recovered' : (cfg.dataSource==='dom'?'Disabled':(api.error || 'Unavailable'));
     artifactCount=cfg.captureArtifacts ? (api.model ? (cfg.artifactVersions==='all' ? api.model.versions.length : api.model.latest.length) : null) : 0;
-    const liveWidgets = collectLiveWidgets(api.model, cfg);
+    const liveWidgets = pixels?[]:collectLiveWidgets(api.model, cfg);
     // Scanning virtualized history can unmount a widget and reset its state.
     // Use the verified API branch while keeping these original frames mounted.
     const preserveMountedWidgets = liveWidgets.length > 0;
@@ -2225,23 +2589,39 @@ return self.ArtifactMD; })();
         const previous = originals.get(key);
         // Revisit changed or remounted messages. A previous capture is not
         // proof that late-rendered nested controls have already been expanded.
-        if (previous?.sourceHTML === origin.outerHTML &&
+        if (previous?.sourceHTML === origin.outerHTML && previous.imagesReady !== false &&
+            !previous.pixelCaptures?.some(shot=>!shot.ok) &&
             (previous.expansion.complete || previous.pass === capturePass)) continue;
-        const expansion = await expandOne(origin);
-        const after = liveRow(idx, origin);
-        const current = after && sourceOf(after);
+        // Read mounted messages even when scrolling is skipped to preserve a
+        // widget. Expanding controls in that mode could reset its live state.
+        const pending = preserveMountedWidgets && cfg.expand ? expandableButtons(origin).length : 0;
+        const expansion = preserveMountedWidgets
+          ? {complete:!pending,remaining:pending,reason:pending?'Live widget state was preserved without expanding controls':''}
+          : await expandOne(origin);
+        let after = liveRow(idx, origin);
+        let current = after && sourceOf(after);
         if (!current) continue; // Never overwrite a good capture with a recycled row.
-        const clone = cloneMessage(current.element, current.kind);
+        const images = await settleImages(current.element, cfg, stop.signal);
+        assertRunning();
+        after = liveRow(idx, after); current = after && sourceOf(after);
+        if (!current) continue;
+        const pixelCapture=pixels?await pixels.clone(current.element,current.kind,key):null;
+        const clone = pixelCapture?pixelCapture.node:cloneMessage(current.element, current.kind);
+        assertRunning();
         // Preserve current same-origin artifact DOM without screen capture.
         // Cross-origin artifact sources are rendered separately when available.
         const old = previous?.embedded || { attempted: 0, frozen: 0, unavailable: 0 };
         const remaining = Math.max(0, cfg.maxArtifactPreviews - previews + old.attempted);
-        const embedded = preserveEmbeddedFrames(current.element, clone, cfg, remaining);
+        const embedded = pixelCapture
+          ? {attempted:pixelCapture.captures.length,frozen:pixelCapture.captures.filter(shot=>shot.ok).length,
+            unavailable:pixelCapture.captures.filter(shot=>!shot.ok).length}
+          : preserveEmbeddedFrames(current.element, clone, cfg, remaining);
         previews += embedded.attempted - old.attempted;
         frozenArtifacts += embedded.frozen - old.frozen;
         inaccessibleArtifacts += embedded.unavailable - old.unavailable;
         originals.set(key, { idx, kind: current.kind, node: clone, embedded, expansion, messageId: messageId(after),
-          sourceHTML: after.outerHTML, pass: capturePass });
+          sourceHTML: after.outerHTML, pass: capturePass, imagesReady:!images.failed && !images.pending,
+          pixelCaptures:pixelCapture?.captures || [] });
       }
       return originals.size;
     }
@@ -2273,6 +2653,9 @@ return self.ArtifactMD; })();
     scroll.style.scrollBehavior = 'auto'; scroll.style.overflowAnchor = 'none';
     document.documentElement.style.scrollBehavior = 'auto';
     try {
+      // Capture initially mounted widgets before history scrolling can recycle
+      // their frames. Later passes reuse these immutable PNGs by message key.
+      if(pixels && cfg.dataSource!=='api')await takeRows();
       if (cfg.scan && cfg.dataSource !== 'api' && !preserveMountedWidgets && document.querySelector(LIST)) {
         for (let pass = 0; pass <= cfg.retries && !complete(); pass++) {
           capturePass = pass;
@@ -2309,7 +2692,7 @@ return self.ArtifactMD; })();
           }
         }
       }
-      if (cfg.dataSource !== 'api' && !preserveMountedWidgets) await takeRows();
+      if (cfg.dataSource !== 'api') await takeRows();
     } catch (err) {
       console.error('[Claude PDF] Capture interrupted:', err);
       if (cancel || out.closed) { if (!out.closed) out.close(); return { canceled: true }; }
@@ -2421,7 +2804,8 @@ return self.ArtifactMD; })();
     const failedFonts = doc.fonts ? [...doc.fonts].filter(font => font.status === 'error').length : 0;
     assertRunning();
     const frameProblems = cfg.captureArtifacts ? flattenFrames(main, doc, api.model) : [];
-    const panelProblems = cfg.captureArtifacts && !api.model ? captureArtifactPanel(doc, main) : [];
+    const panelProblems = cfg.captureArtifacts
+      ? (pixels?await capturePixelPanels(doc,main,pixels):(!api.model?captureArtifactPanel(doc,main):[])) : [];
     stylesState=sheetErrors.size+' failed / '+pendingStylesheets+' pending stylesheets; '+failedFonts+' failed fonts';
     status('Rendering recovered artifacts…','artifacts');
     const artifactResults = cfg.captureArtifacts
@@ -2429,7 +2813,7 @@ return self.ArtifactMD; })();
           const match=message.match(/^Preparing artifact (\d+)\/(\d+): (.*)$/);
           if(match) {artifactDone=Number(match[1])-1;artifactCount=Number(match[2]);artifactName=match[3];}
           status(message);
-        }, liveWidgets) : [];
+        }, liveWidgets,pixels) : [];
     artifactDone=artifactResults.filter(result=>result.id!==undefined).length;
     artifactName='—';
     assertRunning();
@@ -2442,9 +2826,11 @@ return self.ArtifactMD; })();
     status('Checking completeness and print layout…','finalize');
     const failedImages = images.failed;
     const pendingImages = images.pending;
-    const inventoryVerified = !cfg.captureArtifacts || cfg.dataSource === 'dom' || apiVerified;
+    const pixelCaptures=pixels?.report() || [];
+    const pixelProblems=pixelCaptures.filter(shot=>!shot.ok).map(shot=>`${shot.title}: ${shot.error}`);
+    const inventoryVerified = !cfg.captureArtifacts || cfg.dataSource === 'dom' || apiVerified || (!!pixels && historyComplete());
     const artifactsComplete = !cfg.captureArtifacts || (inventoryVerified &&
-      !frameProblems.length && !panelProblems.length && !api.model?.problems.length &&
+      !frameProblems.length && !panelProblems.length && !pixelProblems.length && !api.model?.problems.length &&
       artifactResults.every(result => result.complete));
     const resourcesComplete = !failedImages && !pendingImages &&
       !sheetErrors.size && !pendingStylesheets && !failedFonts &&
@@ -2455,13 +2841,13 @@ return self.ArtifactMD; })();
     const report = {
       schema: 'claude2pdf-report-v1', complete: isFull, messagesComplete: historyComplete(),
       expansionsComplete: expansionsComplete(), artifactsComplete, resourcesComplete,
-      artifactCoverage: !cfg.captureArtifacts ? 'omitted' : apiVerified ? 'conversation-api' : 'visible-dom',
+      artifactCoverage: !cfg.captureArtifacts ? 'omitted' : pixels ? (apiVerified?'api-and-scanned-pixels':'scanned-dom-pixels') : apiVerified ? 'conversation-api' : 'visible-dom',
       inventoryVerified, dataSource: apiVerified ? 'api-and-dom' : 'dom',
       printTarget: artifactResults.some(result => result.printMethod === 'native-frame') ? 'conversation' : 'preview',
       apiError: api.error || '', captured: originals.size, expected: total || null,
       missing: gaps, pendingExpansions, failedImages, pendingImages,
       failedStylesheets: sheetErrors.size, pendingStylesheets, failedFonts,
-      artifacts: artifactResults, problems: [...frameProblems, ...panelProblems, ...(api.model?.problems || [])],
+      artifacts: artifactResults, pixelCaptures, problems: [...frameProblems, ...panelProblems, ...pixelProblems, ...(api.model?.problems || [])],
       options: { ...cfg }
     };
     const problems = [...report.problems];
@@ -2516,6 +2902,7 @@ return self.ArtifactMD; })();
     // Keep the summary on screen, but let the print-only display:none win.
     // An inline all:initial!important also resets display and defeats print CSS.
     progressHost.style.cssText='all:initial;display:block;position:static!important;background:white!important;color:black!important;';
+    pixels?.close();
     out.focus();
     log({ ...report, options: undefined, expandedClicks: clicked,
       embeddedFrames: previews, embeddedFramesFrozen: frozenArtifacts, crossOriginFrames: inaccessibleArtifacts });
@@ -2534,6 +2921,7 @@ return self.ArtifactMD; })();
       }
       throw error;
     } finally {
+      pixels?.close();
       clearInterval(closedWindowCheck);
       try { out.clearInterval(progressTimer); } catch (_) {}
       stop.abort();
@@ -2580,62 +2968,25 @@ return self.ArtifactMD; })();
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 // ---------------------------------------------------------------------------
-// USER CONFIGURATION — edit these values before pasting into the console.
-// This call runs automatically, so there is no second command to enter.
-// Run printClaudePDF.help() afterwards to see all supported options.
+// USER CONFIGURATION — paste this WHOLE file in the Claude console.
+// In the preparation tab, press the capture button and choose the ORIGINAL
+// Claude conversation tab. Keep that tab open until scanning finishes.
 // ---------------------------------------------------------------------------
 printClaudePDF({
   page: "Legal",
-  margin: "5mm",
+  margin: "15mm",
   theme: "light",
+  dataSource: "auto",
   scan: true,
   retries: 4,
   expand: true,
-  expandDelay: 150,
-  expandWait: 180,
+  expandDelay: 200,
+  expandWait: 230,
   expandRetries: 4,
-  allowPartial: true,
+  captureArtifacts: true,
+  capturePixels: true,
+  pixelSettle: 500,
+  allowPartial: false,
   printAutomatically: true
-}).catch(error => {
-  console.error("[Claude PDF] Export failed:", error);
-});
-
-
+}).catch(error => console.error("[Claude PDF] Export failed:", error));
