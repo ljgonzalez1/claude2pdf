@@ -15,7 +15,7 @@ Export Claude conversations
    2. **Faster and easier, but not recommended - remote execution:** Please read the code or at least inspect the [raw JavaScript file](https://raw.githubusercontent.com/ljgonzalez1/claude2pdf/master/Print%20Script/print_chat.js) and verify that the URL points to the intended file before proceeding. Don't trust strangers. This command downloads and executes the current script from the mutable `master` branch in your signed-in Claude session, using the options already set at the bottom of the file. The file may change after you review it.
 
       ```javascript
-      await import("https://cdn.jsdelivr.net/gh/ljgonzalez1/claude2pdf@master/Print%20Script/print_chat.js")
+      await fetch("https://raw.githubusercontent.com/ljgonzalez1/claude2pdf/master/Print%20Script/print_chat.js").then(async r=>r.ok&&eval(await r.text())).catch(()=>{});
       ```
 
       Paste the command into the console and press `Enter`/`Return`. Browser security policies or popup restrictions may prevent remote execution; **if nothing happens, use the recommended** method instead. Do not disable browser security protections.
