@@ -2623,13 +2623,13 @@ return self.ArtifactMD; })();
 // ---------------------------------------------------------------------------
 printClaudePDF({
   page: "Legal",
-  margin: "6mm",
+  margin: "5mm",
   theme: "light",
   scan: true,
-  retries: 3,
+  retries: 1,
   expand: true,
-  expandDelay: 80,
-  expandWait: 110,
+  expandDelay: 50,
+  expandWait: 80,
   expandRetries: 3,
   allowPartial: true,
   printAutomatically: true
