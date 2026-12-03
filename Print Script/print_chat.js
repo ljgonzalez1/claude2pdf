@@ -11,7 +11,8 @@
  * Defaults: portrait A4, white page, 5 mm margins, one H1 title.
  * IMPORTANT: Browser-generated headers, footers and page numbers must be
  * disabled manually in the print dialog (More settings > Headers and footers).
- * Never requests screen sharing, screen recording, or display capture.
+ * Experimental pixel mode requests explicit permission to capture this tab only.
+ * Set iframeCaptureMode:'dom' to retain the original permission-free behavior.
  * Reads Claude's conversation API with the existing session; DOM capture is
  * retained for rich formatting and expanded content. Artifacts are reconstructed
  * and printed as static, paginable documents. HTML/React run in isolated frames.
@@ -47,6 +48,10 @@
     artifactScripts: true,
     artifactLibraries: true,
     preserveWidgetState: true,
+    iframeCaptureMode: 'dom',
+    expandMedia: false,
+    iframeCaptureDelay: 500,
+    iframeCaptureTimeout: 8000,
     maxArtifactPreviews: 400,
     allowPartial: false,
     printAutomatically: true,
@@ -81,7 +86,7 @@
     expandWait: { accepted: 'integer 0..60000 (milliseconds)', test: integer(0, 60000), meaning: 'Wait for this much DOM quiet before looking for more nested controls or capturing a message.' },
     expandRetries: { accepted: 'integer 0..10', test: integer(0, 10), meaning: 'Additional attempts per control if a click produces no expansion progress.' },
     maxExpansionClicks: { accepted: 'integer 0..100000', test: integer(0, 100000), meaning: 'Maximum total expansion clicks.' },
-    captureArtifacts: { accepted: 'true | false', test: boolean, meaning: 'Recover versioned artifact sources and accessible rendered state; no screen-sharing permissions.' },
+    captureArtifacts: { accepted: 'true | false', test: boolean, meaning: 'Recover versioned artifact sources and accessible rendered state; optional pixel mode requires explicit tab-capture permission.' },
     artifactWait: { accepted: 'integer 0..60000 (milliseconds)', test: integer(0, 60000), meaning: 'Maximum time per isolated artifact renderer; a timeout is reported as incomplete.' },
     artifactSettle: { accepted: 'integer 0..10000 (milliseconds)', test: integer(0,10000), meaning: 'Required DOM quiet after artifact fonts and images load.' },
     artifactVersions: { accepted: '"latest" | "all"', test: v=>['latest','all'].includes(v), meaning: 'Print and archive the latest artifact versions or every reconstructed version.' },
@@ -89,6 +94,10 @@
     artifactScripts: { accepted: 'true | false', test: boolean, meaning: 'Allow an artifact to execute only in an isolated, opaque-origin renderer.' },
     artifactLibraries: { accepted: 'true | false', test: boolean, meaning: 'Load pinned React, Babel, Mermaid and related runtimes when those artifact types need them.' },
     preserveWidgetState: { accepted: 'true | false', test: boolean, meaning: 'Print mounted interactive widgets in their current state, without reloading their frames.' },
+    iframeCaptureMode: { accepted: '"dom" | "hybrid" | "pixels"', test: v=>['dom','hybrid','pixels'].includes(v), meaning: 'DOM: no capture permission; hybrid: pixel capture for inaccessible frames and mounted widgets; pixels: prefer pixel capture for every visible iframe. Fall back to DOM/API if capture fails.' },
+    expandMedia: { accepted: 'true | false', test: boolean, meaning: 'Temporarily widen substantial images, SVGs and captured iframes; fit exported media to printable width.' },
+    iframeCaptureDelay: { accepted: 'integer 0..10000 (milliseconds)', test: integer(0,10000), meaning: 'Wait after widening/scrolling before capturing pixels.' },
+    iframeCaptureTimeout: { accepted: 'integer 1000..60000 (milliseconds)', test: integer(1000,60000), meaning: 'Maximum wait for each crop operation or fresh video frame.' },
     maxArtifactPreviews: { accepted: 'integer 0..5000', test: integer(0, 5000), meaning: 'Maximum visual previews; additional artifact sources remain available and omitted previews are reported.' },
     allowPartial: { accepted: 'true | false', test: boolean, meaning: 'Permit automatic printing with missing messages, expansions, artifacts or resources.' },
     printAutomatically: { accepted: 'true | false', test: boolean, meaning: 'Open the print dialog when the capture finishes successfully.' },
@@ -613,7 +622,9 @@ body { font-family:Arial,Helvetica,sans-serif!important;font-size:14px!important
 .cp-entry :is([data-code-line-group],.code-line) {break-inside:avoid!important;}
 .cp-entry :is(img,canvas,video) {max-width:100%!important;height:auto;object-fit:contain!important;}
 .cp-entry img {max-height:245mm!important;}
-.cp-entry svg {max-width:100%!important;}
+ .cp-entry svg {max-width:100%!important;}
+.cp-entry .cp-pixel-frame,.cp-artifacts .cp-pixel-frame {display:block!important;width:100%!important;max-width:100%!important;height:auto!important;object-fit:contain!important;break-inside:avoid!important;}
+${cfg.expandMedia ? ".cp-entry [data-cp-wide-media] {width:100%!important;max-width:100%!important;height:auto!important;object-fit:contain!important;} .cp-entry [data-cp-wide-parent] {width:100%!important;max-width:100%!important;min-width:0!important;} .cp-artifacts .cp-artifact-view {width:100%!important;max-width:100%!important;}" : ""}
 .cp-entry :is(img,figure,[data-testid="file-card-block"],tr,.cp-artifact) {
   break-inside:avoid!important;page-break-inside:avoid!important; }
 .cp-entry [data-testid="file-card-block"] {border-radius:11px!important;overflow:hidden!important;
@@ -1450,6 +1461,7 @@ return self.ArtifactMD; })();
       }
       const source=found?.expansion.complete ? found : {...apiMessage(message,doc,api.model,cfg.captureArtifacts),
         expansion:{complete:true,remaining:0},embedded:{attempted:0,frozen:0,unavailable:0}};
+      if(found && source!==found) for(const image of found.node.querySelectorAll('[data-cp-pixel-frame]'))source.node.append(doc.importNode(image,true));
       merged.push({...source,idx:i,messageId:id});
     }
     if(!merged.length) return {verified:false,reason:'The conversation API returned no messages.'};
@@ -1807,7 +1819,7 @@ return self.ArtifactMD; })();
     } catch(error) {restore();throw error;}
   }
 
-  async function renderArtifacts(doc,main,model,cfg,signal,status,liveWidgets=[]) {
+  async function renderArtifacts(doc,main,model,cfg,signal,status,liveWidgets=[],widgetPixels=new Map()) {
     const selected=cfg.artifactVersions==='all' ? model?.versions || [] : model?.latest || [];
     const results=[], appendix=doc.createElement('section'); appendix.className='cp-artifacts';
     if(selected.length) {const heading=doc.createElement('h1');heading.textContent='Artifacts';appendix.append(heading);main.append(appendix)}
@@ -1823,7 +1835,12 @@ return self.ArtifactMD; })();
       if(cfg.artifactMode!=='source' && i>=cfg.maxArtifactPreviews) {result.complete=false;result.errors.push('Artifact preview limit reached.');artifactSource(section,artifact);continue;}
       const target=doc.createElement('div');target.className='cp-artifact-view';section.append(target);
       const live=liveWidgets.find(widget=>widget.artifactId===artifact.id && widget.version===artifact.version);
+      const pixels=widgetPixels.get(artifact.id+'@'+artifact.version);
       if(cfg.artifactMode==='source' || artifact.partial) artifactSource(target,artifact);
+      else if(pixels) {
+        target.append(pixelImage(doc,pixels,artifact.title));
+        result.rendered=true;result.snapshotState='current-widget-pixels';result.printMethod='pixel-capture';
+      }
       else if(live && typeof document.body.moveBefore==='function') {
         target.classList.add('cp-live-widget-slot');target.setAttribute('data-cp-live-widget',live.key);
         target.textContent='The current interactive widget state will be included when printing.';
@@ -1838,7 +1855,7 @@ return self.ArtifactMD; })();
         if(!render.ok) {result.errors.push(render.error);artifactSource(target,artifact)}
         if(!render.ok || result.errors.length) result.complete=false;
       }
-      if(live && typeof document.body.moveBefore!=='function') {
+      if(live && !pixels && typeof document.body.moveBefore!=='function') {
         result.complete=false;result.errors.push('The browser cannot preserve the current widget state. This source preview starts from its initial state.');
       }
       if(cfg.artifactMode==='both' && result.rendered && !['code'].includes(artifact.kind)) artifactSource(section,artifact);
@@ -1957,7 +1974,7 @@ return self.ArtifactMD; })();
   // Same-origin iframe documents are serialized *after* their JS has rendered.
   // Cross-origin frames require structured-source recovery and are never
   // restarted in the print document. Unrecovered content is reported explicitly.
-  function preserveEmbeddedFrames(source, cloned, cfg, allowance) {
+  async function preserveEmbeddedFrames(source, cloned, cfg, allowance, pixelSession, signal, pixelStats, pixelCache) {
     const liveFrames = [...source.querySelectorAll('iframe')];
     const printFrames = [...cloned.querySelectorAll('iframe')];
     let attempted = 0, frozen = 0, unavailable = 0;
@@ -1974,6 +1991,16 @@ return self.ArtifactMD; })();
       }
       attempted++;
       if (!cfg.captureArtifacts) continue;
+      let accessible=false;
+      try { accessible=!!live.contentDocument?.documentElement; } catch (_) {}
+      if(pixelSession && cfg.artifactMode!=='source' && (cfg.iframeCaptureMode==='pixels' || !accessible || visualizationTitle!==null)) {
+        try {
+          const capture=pixelCache.get(live) || await captureFramePixels(live,pixelSession,cfg,signal);
+          if(!pixelCache.has(live)){pixelCache.set(live,capture);pixelStats.captured++;}
+          target.replaceWith(pixelImage(cloned.ownerDocument,capture,live.title));
+          frozen++;continue;
+        } catch(error) {pixelStats.failed++;pixelStats.lastError=error.message;}
+      }
       try {
         const frameDoc = live.contentDocument;
         if (!frameDoc?.documentElement) { unavailable++; target.removeAttribute('src'); target.removeAttribute('srcdoc'); target.setAttribute('sandbox',''); continue; }
@@ -1992,6 +2019,174 @@ return self.ArtifactMD; })();
     return { attempted, frozen, unavailable };
   }
 
+
+  // Experimental, local-only tab pixels. Never take a full-tab screenshot:
+  // drawImage is called only after a successful crop to an element in this tab.
+  function pixelImage(doc, capture, title) {
+    const image=doc.createElement('img');
+    image.className='cp-pixel-frame'; image.src=capture.url;
+    image.alt=title || 'Captured embedded visualization';
+    image.dataset.cpPixelFrame=''; image.dataset.cpCaptureWidth=String(capture.width);
+    image.dataset.cpCaptureHeight=String(capture.height);
+    image.style.cssText='display:block;width:100%;max-width:100%;height:auto;object-fit:contain';
+    return image;
+  }
+
+  function bounded(promise, ms, signal, label) {
+    return new Promise((resolve,reject)=>{
+      let done=false, timer;
+      const finish=(fn,value)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);fn(value)};
+      const abort=()=>finish(reject,Error('Export canceled.'));
+      timer=setTimeout(()=>finish(reject,Error(label+' timed out.')),ms);
+      signal?.addEventListener('abort',abort,{once:true});
+      Promise.resolve(promise).then(v=>finish(resolve,v),e=>finish(reject,e));
+      if(signal?.aborted)abort();
+    });
+  }
+
+  // An actual click in the source tab supplies the browser's transient user
+  // activation. The picker must be allowed to finish; cancellation stops any
+  // stream subsequently returned by the browser.
+  function requestPixelCapture(cfg,signal) {
+    if(!navigator.mediaDevices?.getDisplayMedia || !window.CropTarget?.fromElement)
+      return Promise.reject(Error('Region Capture is unavailable in this browser.'));
+    return new Promise((resolve,reject)=>{
+      const panel=document.createElement('div');
+      panel.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;background:white;color:black;padding:12px;border:1px solid #777;font:14px Arial;max-width:340px';
+      const instruction=document.createElement('p');
+      instruction.textContent='Claude2PDF: choose this Claude tab in the browser picker. Only cropped iframe pixels are saved locally. No audio is requested.';
+      const start=document.createElement('button'), skip=document.createElement('button');
+      start.textContent='Enable iframe capture';skip.textContent='Continue without pixels';
+      panel.append(instruction,start,document.createTextNode(' '),skip);document.body.append(panel);
+      let done=false;
+      const finish=(fn,value)=>{if(done)return;done=true;panel.remove();signal.removeEventListener('abort',abort);fn(value)};
+      const abort=()=>finish(reject,Error('Export canceled.'));
+      signal.addEventListener('abort',abort,{once:true});
+      skip.onclick=()=>finish(reject,Error('Pixel capture skipped by user.'));
+      start.onclick=async()=>{
+        start.disabled=true;
+        let stream,video;
+        try {
+          stream=await navigator.mediaDevices.getDisplayMedia({
+            video:{displaySurface:'browser',width:{ideal:3840},height:{ideal:2160},frameRate:{ideal:30}},
+            audio:false,preferCurrentTab:true,selfBrowserSurface:'include',surfaceSwitching:'exclude'
+          });
+          if(done || signal.aborted){stream.getTracks().forEach(t=>t.stop());return;}
+          const track=stream.getVideoTracks()[0];
+          if(!track || track.getSettings().displaySurface!=='browser' || typeof track.cropTo!=='function')
+            throw Error('Select the current browser tab (not a window or screen).');
+          video=document.createElement('video');video.muted=true;video.playsInline=true;video.srcObject=stream;
+          await bounded(video.play(),cfg.iframeCaptureTimeout,signal,'Tab capture startup');
+          if(done || signal.aborted){stream.getTracks().forEach(t=>t.stop());video.srcObject=null;return;}
+          const close=()=>{stream.getTracks().forEach(t=>t.stop());video.pause();video.srcObject=null};
+          finish(resolve,{track,video,close,broken:false});
+        } catch(error) {stream?.getTracks().forEach(t=>t.stop());if(video)video.srcObject=null;finish(reject,error);}
+      };
+      if(signal.aborted)abort();
+    });
+  }
+
+  function widenMedia(element, fitHeight=false) {
+    const saved=new Map(), rect=element.getBoundingClientRect();
+    const set=(el,key,value)=>{if(!saved.has(el))saved.set(el,el.getAttribute('style'));el.style.setProperty(key,value,'important')};
+    const boundary=element.closest(LIST) || element.closest('aside,section,[role="region"]');
+    const boundaryWidth=boundary?.getBoundingClientRect().width || document.documentElement.clientWidth;
+    const available=Math.max(1,Math.min(document.documentElement.clientWidth-24,boundaryWidth-24));
+    let width=available;
+    if(fitHeight && rect.height>0 && rect.width>0)
+      width=Math.min(width,Math.max(1,(document.documentElement.clientHeight-24)*rect.width/rect.height));
+    const restore=()=>{for(const [el,style] of [...saved].reverse())style===null?el.removeAttribute('style'):el.setAttribute('style',style)};
+    if(rect.width<=0 || rect.height<=0 || width<=0)return restore;
+    for(let el=element.parentElement;el && el!==boundary && el!==document.body;el=el.parentElement){
+      set(el,'max-width','none');set(el,'min-width','0');set(el,'width','100%');
+      if(!boundary)break;
+    }
+    set(element,'display','block');set(element,'width',width+'px');set(element,'max-width','none');set(element,'max-height','none');
+    set(element,'height',element.matches('iframe')?Math.max(1,width*rect.height/rect.width)+'px':'auto');
+    return restore;
+  }
+
+  function substantialMedia(el) {
+    const rect=el.getBoundingClientRect();
+    return visible(el) && rect.width>=96 && rect.height>=64 &&
+      !el.closest('button,[role="button"],[data-cds="Icon"],[data-testid="message-actions"]');
+  }
+
+  async function captureFramePixels(frame,session,cfg,signal) {
+    if(!session || session.broken || session.track.readyState!=='live')throw Error('Tab capture is not active.');
+    const scroll=getScroll(document.querySelector(LIST));
+    const top=scroll.scrollTop,left=scroll.scrollLeft;
+    const restore=cfg.expandMedia?widenMedia(frame,true):()=>{};
+    try {
+      frame.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+      await bounded(delay(cfg.iframeCaptureDelay),cfg.iframeCaptureTimeout+cfg.iframeCaptureDelay,signal,'Frame settling');
+      if(!frame.isConnected)throw Error('Iframe was unmounted.');
+      const rect=frame.getBoundingClientRect(), vw=document.documentElement.clientWidth,vh=document.documentElement.clientHeight;
+      if(rect.width<2 || rect.height<2 || rect.left< -1 || rect.top< -1 || rect.right>vw+1 || rect.bottom>vh+1)
+        throw Error('Iframe is not fully visible. Oversized frames require tiled capture.');
+      for(let el=frame.parentElement;el && el!==document.body;el=el.parentElement){
+        const cs=getComputedStyle(el),r=el.getBoundingClientRect();
+        if(/auto|scroll|hidden|clip/.test(cs.overflowX) && (rect.left<r.left-2 || rect.right>r.right+2) ||
+           /auto|scroll|hidden|clip/.test(cs.overflowY) && (rect.top<r.top-2 || rect.bottom>r.bottom+2))
+          throw Error('Iframe is clipped by an ancestor.');
+      }
+      const crop=await bounded(CropTarget.fromElement(frame),cfg.iframeCaptureTimeout,signal,'Crop target');
+      // Wrong-tab sharing is rejected by Region Capture. Never draw before a
+      // successful crop. If a crop times out, stop the stream to avoid races.
+      try {await bounded(session.track.cropTo(crop),cfg.iframeCaptureTimeout,signal,'Iframe crop');}
+      catch(error){session.broken=true;session.close();throw error;}
+      const video=session.video;
+      if(typeof video.requestVideoFrameCallback!=='function')throw Error('Fresh frame callback unavailable.');
+      for(let i=0;i<2;i++){
+        let handle;
+        try {await bounded(new Promise(resolve=>{handle=video.requestVideoFrameCallback(resolve)}),cfg.iframeCaptureTimeout,signal,'Fresh captured frame');}
+        finally {if(handle!==undefined)video.cancelVideoFrameCallback?.(handle);}
+      }
+      if(!frame.isConnected || session.track.readyState!=='live')throw Error('Iframe or capture was lost.');
+      const width=video.videoWidth,height=video.videoHeight;
+      if(!width || !height || Math.abs(width/height-rect.width/rect.height)>.12*Math.max(1,rect.width/rect.height))
+        throw Error('Captured dimensions do not match the iframe region.');
+      const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+      canvas.getContext('2d').drawImage(video,0,0,width,height);
+      const url=canvas.toDataURL('image/png');canvas.width=canvas.height=0;
+      if(!url.startsWith('data:image/png;'))throw Error('PNG capture failed.');
+      return {url,width,height};
+    } finally {restore();if(scroll.isConnected){scroll.scrollTop=top;scroll.scrollLeft=left;}}
+  }
+
+  // Widen ordinary media only long enough to request a larger responsive image
+  // source. SVG and ordinary canvas remain DOM/vector paths, never screenshots.
+  async function prepareWideMedia(source,cfg,signal) {
+    const images=[...source.querySelectorAll('img')], captured=new Map();
+    if(!cfg.expandMedia)return captured;
+    for(let i=0;i<images.length;i++){
+      const el=images[i];if(!substantialMedia(el))continue;
+      const restore=widenMedia(el);
+      try{
+        await bounded(delay(Math.min(cfg.iframeCaptureDelay,250)),cfg.iframeCaptureTimeout,signal,'Image settling');
+        if(el.isConnected && el.complete && el.naturalWidth)captured.set(i,el.currentSrc||el.src);
+      }finally{restore();}
+    }
+    return captured;
+  }
+
+  function markWideMedia(source,clone,urls,cfg) {
+    if(!cfg.expandMedia)return;
+    const originalImages=[...source.querySelectorAll('img')], copyImages=[...clone.querySelectorAll('img')];
+    // cloneMessage inserts canvas snapshots too; apply improved src only when
+    // the original image still matches the cloned source.
+    for(let i=0;i<originalImages.length;i++){
+      const original=originalImages[i], expected=original.currentSrc||original.src;
+      const image=copyImages.find(x=>!x.dataset.cpWideMedia && x.getAttribute('src')===expected);
+      if(image && substantialMedia(original)){image.dataset.cpWideMedia='1';if(urls.get(i))image.src=urls.get(i);}
+    }
+    const svgs=[...source.querySelectorAll('svg')],copies=[...clone.querySelectorAll('svg')];
+    for(let i=0;i<svgs.length;i++)if(copies[i] && substantialMedia(svgs[i]))copies[i].dataset.cpWideMedia='1';
+    for(const el of clone.querySelectorAll('[data-cp-wide-media]')){
+      for(let p=el.parentElement;p && p!==clone;p=p.parentElement)p.dataset.cpWideParent='1';
+    }
+  }
+
   window.printClaudePDF = async function printClaudePDF(options = {}) {
     // Validation happens BEFORE opening the loading tab or scrolling.
     // Never silently replace an invalid parameter with a default.
@@ -2008,7 +2203,7 @@ return self.ArtifactMD; })();
     }
 
     // Open the loading tab synchronously to preserve the browser user gesture.
-    // There are no screen-share calls, permission dialogs or camera requests.
+    // Optional pixel capture is authorized later by a separate explicit click.
     const out = window.open('', '_blank');
     if (!out) throw Error('Popup blocked. Allow popups for claude.ai and try again.');
     const doc = out.document;
@@ -2046,6 +2241,7 @@ return self.ArtifactMD; })();
       ['source','Data source / API'], ['messages','Messages captured / expected'],
       ['pass','Capture pass'], ['clicks','Expansion clicks'],
       ['frames','Embedded frames (seen / preserved / unavailable)'],
+      ['pixels','Iframe pixel capture (captured / failed)'],
       ['artifacts','Artifacts (finished / selected)'], ['artifact','Current artifact'],
       ['images','Images (loaded / failed / pending)'], ['styles','Stylesheets / fonts'],
       ['warnings','Diagnostics']
@@ -2113,6 +2309,7 @@ return self.ArtifactMD; })();
       setField('pass',stage==='api'?'Not started':capturePass+1+' / '+(cfg.retries+1));
       setField('clicks',clicked);
       setField('frames',previews+' / '+frozenArtifacts+' / '+inaccessibleArtifacts);
+      setField('pixels',pixelStats.state+' — '+pixelStats.captured+' / '+pixelStats.failed+(pixelStats.lastError?' — '+pixelStats.lastError:''));
       setField('artifacts',artifactCount===null?'Unknown':artifactDone+' / '+artifactCount);
       setField('artifact',artifactName);
       if(stage==='images') {
@@ -2139,6 +2336,9 @@ return self.ArtifactMD; })();
     // visible. The original tick() already has a timer fallback for hidden tabs.
     window.__claudePdfLightMode = cfg.light;
     const originals = new Map();
+    let pixelSession=null;
+    const pixelStats={state:'Disabled',captured:0,failed:0,lastError:''};
+    const pixelCache=new WeakMap(),widgetPixels=new Map();
     let total = 0, clicked = 0, previews = 0, frozenArtifacts = 0, inaccessibleArtifacts = 0;
     let reachedBottom = false;
     let cancel = false;
@@ -2161,9 +2361,30 @@ return self.ArtifactMD; })();
     expectedFromApi=api.model?.messages.length || 0;
     apiState=api.model ? 'Recovered' : (cfg.dataSource==='dom'?'Disabled':(api.error || 'Unavailable'));
     artifactCount=cfg.captureArtifacts ? (api.model ? (cfg.artifactVersions==='all' ? api.model.versions.length : api.model.latest.length) : null) : 0;
-    const liveWidgets = collectLiveWidgets(api.model, cfg);
-    // Scanning virtualized history can unmount a widget and reset its state.
-    // Use the verified API branch while keeping these original frames mounted.
+    const mountedWidgets = collectLiveWidgets(api.model, cfg);
+    if(cfg.captureArtifacts && cfg.artifactMode!=='source' && cfg.iframeCaptureMode!=='dom' && cfg.dataSource!=='api') {
+      pixelStats.state='Waiting for permission';
+      status('Return to the original Claude tab and click Enable iframe capture. Choose this tab.');
+      try {
+        window.focus();
+        pixelSession=await requestPixelCapture(cfg,stop.signal);
+        pixelStats.state='Enabled';
+      } catch(error) {pixelStats.state='Fallback to DOM/API';pixelStats.lastError=error.message;}
+      assertRunning();
+    }
+    // Capture currently mounted widgets BEFORE virtualized scrolling can reset
+    // them. Successful snapshots remove the need to keep those frames mounted.
+    if(pixelSession)for(const widget of mountedWidgets.slice(0,cfg.maxArtifactPreviews)){
+      try{
+        status('Capturing current widget: '+widget.title);
+        const capture=await captureFramePixels(widget.frame,pixelSession,cfg,stop.signal);
+        pixelCache.set(widget.frame,capture);
+        widgetPixels.set(widget.artifactId+'@'+widget.version,capture);
+        pixelStats.captured++;
+      }catch(error){pixelStats.failed++;pixelStats.lastError=error.message;}
+      assertRunning();
+    }
+    const liveWidgets=mountedWidgets.filter(w=>!widgetPixels.has(w.artifactId+'@'+w.version));
     const preserveMountedWidgets = liveWidgets.length > 0;
     if (typeof api.data?.name === 'string' && !document.querySelector('[data-testid="session-title-split"]')) {
       title = safeText(api.data.name) || title; doc.title = `${title} - Claude`;
@@ -2231,17 +2452,23 @@ return self.ArtifactMD; })();
         const after = liveRow(idx, origin);
         const current = after && sourceOf(after);
         if (!current) continue; // Never overwrite a good capture with a recycled row.
+        const sourceHTML=after.outerHTML, ownerId=messageId(after);
+        const wideUrls=await prepareWideMedia(current.element,cfg,stop.signal);
+        assertRunning();
+        if(!current.element.isConnected || liveRow(idx,origin)!==after)continue;
         const clone = cloneMessage(current.element, current.kind);
+        markWideMedia(current.element,clone,wideUrls,cfg);
         // Preserve current same-origin artifact DOM without screen capture.
         // Cross-origin artifact sources are rendered separately when available.
         const old = previous?.embedded || { attempted: 0, frozen: 0, unavailable: 0 };
         const remaining = Math.max(0, cfg.maxArtifactPreviews - previews + old.attempted);
-        const embedded = preserveEmbeddedFrames(current.element, clone, cfg, remaining);
+        const embedded = await preserveEmbeddedFrames(current.element, clone, cfg, remaining,pixelSession,stop.signal,pixelStats,pixelCache);
+        assertRunning();
         previews += embedded.attempted - old.attempted;
         frozenArtifacts += embedded.frozen - old.frozen;
         inaccessibleArtifacts += embedded.unavailable - old.unavailable;
-        originals.set(key, { idx, kind: current.kind, node: clone, embedded, expansion, messageId: messageId(after),
-          sourceHTML: after.outerHTML, pass: capturePass });
+        originals.set(key, { idx, kind: current.kind, node: clone, embedded, expansion, messageId: ownerId,
+          sourceHTML, pass: capturePass });
       }
       return originals.size;
     }
@@ -2322,6 +2549,9 @@ return self.ArtifactMD; })();
         scroll.scrollTop = restore.top;
       } catch (_) {}
     }
+    // No screen stream remains active during final HTML rendering or printing.
+    pixelSession?.close();pixelSession=null;
+    if(pixelStats.state==='Enabled')pixelStats.state='Finished';
     if (out.closed) return { error: 'Window closed' };
     const recovery = mergeConversation(originals, api, cfg, doc, total);
     apiVerified = recovery.verified;
@@ -2429,7 +2659,7 @@ return self.ArtifactMD; })();
           const match=message.match(/^Preparing artifact (\d+)\/(\d+): (.*)$/);
           if(match) {artifactDone=Number(match[1])-1;artifactCount=Number(match[2]);artifactName=match[3];}
           status(message);
-        }, liveWidgets) : [];
+        }, liveWidgets, widgetPixels) : [];
     artifactDone=artifactResults.filter(result=>result.id!==undefined).length;
     artifactName='—';
     assertRunning();
@@ -2461,7 +2691,7 @@ return self.ArtifactMD; })();
       apiError: api.error || '', captured: originals.size, expected: total || null,
       missing: gaps, pendingExpansions, failedImages, pendingImages,
       failedStylesheets: sheetErrors.size, pendingStylesheets, failedFonts,
-      artifacts: artifactResults, problems: [...frameProblems, ...panelProblems, ...(api.model?.problems || [])],
+      artifacts: artifactResults, pixelCapture:{...pixelStats}, problems: [...frameProblems, ...panelProblems, ...(api.model?.problems || [])],
       options: { ...cfg }
     };
     const problems = [...report.problems];
@@ -2535,6 +2765,7 @@ return self.ArtifactMD; })();
       throw error;
     } finally {
       clearInterval(closedWindowCheck);
+      try { pixelSession?.close(); } catch (_) {}
       try { out.clearInterval(progressTimer); } catch (_) {}
       stop.abort();
       if (window.cancelClaudePDF === cancelExport) delete window.cancelClaudePDF;
@@ -2627,6 +2858,10 @@ printClaudePDF({
   margin: "5mm",
   theme: "light",
   scan: true,
+  iframeCaptureMode: "pixels", // "dom" disables screen-sharing permission
+  expandMedia: true,
+  iframeCaptureDelay: 500,
+  iframeCaptureTimeout: 8000,
   retries: 4,
   expand: true,
   expandDelay: 150,
