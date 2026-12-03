@@ -2017,16 +2017,125 @@ return self.ArtifactMD; })();
       document.title.replace(/\s*[-–|]\s*Claude.*$/i, '').trim() || 'Claude conversation';
     doc.open();
     doc.write('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Preparing PDF</title></head>' +
-      '<body><p id="cp-status" style="font:14px Arial;padding:20px">Reading conversation...</p><main id="claude-pdf"></main></body></html>');
+      '<body><section id="cp-status"></section><main id="claude-pdf"></main></body></html>');
     doc.close(); doc.title = `${title} - Claude`;
     doc.documentElement.lang = document.documentElement.lang || "en";
-    const status = message => {
-      const el = doc.getElementById('cp-status');
-      if (el) el.textContent = message;
-      if (cfg.debug) log(message);
+    // Keep the loading view separate from the printable DOM. An isolated
+    // stylesheet prevents Claude's copied CSS from restyling the status table.
+    const progressHost = doc.getElementById('cp-status');
+    progressHost.style.cssText = 'all:initial!important;display:block!important;position:fixed!important;inset:0!important;z-index:2147483647!important;overflow:auto!important;background:white!important;color:black!important;';
+    const printProgressStyle = doc.createElement('style');
+    printProgressStyle.textContent = '@media print { #cp-status { display:none!important; } }';
+    doc.head.append(printProgressStyle);
+    const progressRoot = progressHost.attachShadow({mode:'open'});
+    progressRoot.innerHTML = `<style>
+      :host { color-scheme:light; }
+      div { margin:20px; font:14px Arial,sans-serif; color:#111; }
+      h2 { margin:0 0 12px; font-size:18px; }
+      table { border:1px solid #888; width:100%; max-width:760px; border-spacing:2px; background:white; table-layout:fixed; }
+      th,td { border:1px solid #aaa; padding:9px 10px; text-align:left; vertical-align:top; overflow-wrap:anywhere; }
+      th { width:38%; text-align:center; font-weight:bold; }
+      caption { text-align:left; margin-bottom:8px; font-weight:bold; }
+      button { font:inherit; margin-top:12px; padding:5px 12px; }
+    </style><div><h2>Claude2PDF — Preparing document</h2><table>
+      <tbody></tbody></table><button type="button">Cancel</button></div>`;
+    const fields = [
+      ['title','Conversation'], ['stage','Stage'], ['detail','Current operation'],
+      ['elapsed','Elapsed time'], ['eta','Estimated remaining'],
+      ['source','Data source / API'], ['messages','Messages captured / expected'],
+      ['pass','Capture pass'], ['clicks','Expansion clicks'],
+      ['frames','Embedded frames (seen / preserved / unavailable)'],
+      ['artifacts','Artifacts (finished / selected)'], ['artifact','Current artifact'],
+      ['images','Images (loaded / failed / pending)'], ['styles','Stylesheets / fonts'],
+      ['warnings','Diagnostics']
+    ];
+    const cells = new Map();
+    for (const [key,label] of fields) {
+      const row=doc.createElement('tr'), head=doc.createElement('th'), value=doc.createElement('td');
+      head.scope='row'; head.textContent=label; value.textContent='—';
+      row.append(head,value); progressRoot.querySelector('tbody').append(row); cells.set(key,value);
+    }
+    const setField = (key,value) => {
+      const cell=cells.get(key), next=String(value ?? '—');
+      if(cell && cell.textContent!==next) cell.textContent=next;
     };
-    // Read the original Claude chat while the independent tab shows progress.
-    try { window.focus(); } catch (_) {}
+    const started=performance.now();
+    let stage='api', stageStarted=started, detail='Reading conversation…';
+    let expectedFromApi=0, apiState='Pending', artifactCount=null, artifactDone=0, artifactName='—';
+    let imagesState='Not started', stylesState='Not started', diagnostics='—';
+    let progressFinished=false, progressFailed=false, captureStartCount=0;
+    const phaseLabels={api:'Recovering conversation',capture:'Capturing messages',layout:'Building printable HTML',resources:'Loading stylesheets and fonts',artifacts:'Rendering artifacts',images:'Loading images',finalize:'Final verification',ready:'Ready to print',failed:'Export failed'};
+    const phaseHistory=new Map();
+    const formatTime=seconds => {
+      const n=Math.max(0,Math.ceil(seconds));
+      return [Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(v=>String(v).padStart(2,'0')).join(':');
+    };
+    const progressETA=now => {
+      if(progressFinished) return '00:00:00';
+      if(progressFailed) return 'Unavailable';
+      const elapsed=(now-stageStarted)/1000;
+      const expected=total || expectedFromApi;
+      const remaining=(done,count,baseline) => {
+        const rate=done>0 ? Math.max(.05,elapsed/done) : baseline;
+        return Math.max(0,count-done)*rate;
+      };
+      const artifactBudget=artifactCount===null ? null : artifactCount*1.5;
+      const futureArtifacts=artifactBudget ?? 0;
+      let seconds;
+      switch(stage) {
+        case 'api': return 'Estimating…';
+        case 'capture':
+          if(!expected || originals.size<=captureStartCount) return 'Estimating…';
+          seconds=remaining(originals.size-captureStartCount,Math.max(0,expected-captureStartCount),.5)+futureArtifacts+5;
+          break;
+        case 'layout': seconds=Math.max(1,originals.size*.015-elapsed)+futureArtifacts+4;break;
+        case 'resources': seconds=Math.max(1,Math.min(10,5-elapsed))+futureArtifacts+2;break;
+        case 'artifacts':
+          if(artifactCount===null) return 'Estimating…';
+          seconds=remaining(artifactDone,artifactCount,Math.max(1.5,elapsed))+2;break;
+        case 'images': seconds=Math.max(1,Math.min(cfg.imageWait/1000,Math.max(2,cfg.imageWait/1000-elapsed)));break;
+        case 'finalize': seconds=1;break;
+        default:return 'Estimating…';
+      }
+      return '~ '+formatTime(seconds);
+    };
+    const refreshProgress = () => {
+      if(out.closed) return;
+      const now=performance.now();
+      setField('title',title);
+      setField('stage',phaseLabels[stage] || stage);
+      setField('detail',detail);
+      setField('elapsed',formatTime((now-started)/1000));
+      setField('eta',progressETA(now));
+      setField('source',cfg.dataSource+' / '+apiState);
+      setField('messages',originals.size+' / '+(total || expectedFromApi || '?'));
+      setField('pass',stage==='api'?'Not started':capturePass+1+' / '+(cfg.retries+1));
+      setField('clicks',clicked);
+      setField('frames',previews+' / '+frozenArtifacts+' / '+inaccessibleArtifacts);
+      setField('artifacts',artifactCount===null?'Unknown':artifactDone+' / '+artifactCount);
+      setField('artifact',artifactName);
+      if(stage==='images') {
+        const imgs=imageElements(doc.getElementById('claude-pdf'));
+        const pending=imgs.filter(x=>!x.complete).length;
+        const failed=imgs.filter(x=>x.complete&&!x.naturalWidth).length;
+        imagesState=(imgs.length-pending-failed)+' / '+failed+' / '+pending;
+      }
+      setField('images',imagesState);
+      setField('styles',stylesState);
+      setField('warnings',diagnostics);
+    };
+    const status = (message,nextStage=stage) => {
+      if(nextStage!==stage) {
+        phaseHistory.set(stage,performance.now()-stageStarted);
+        stage=nextStage;stageStarted=performance.now();
+        if(stage==='capture') captureStartCount=originals.size;
+      }
+      detail=message;
+      refreshProgress();
+      if(cfg.debug) log(message);
+    };
+    // Do not focus the original chat during capture: the progress tab remains
+    // visible. The original tick() already has a timer fallback for hidden tabs.
     window.__claudePdfLightMode = cfg.light;
     const originals = new Map();
     let total = 0, clicked = 0, previews = 0, frozenArtifacts = 0, inaccessibleArtifacts = 0;
@@ -2038,6 +2147,9 @@ return self.ArtifactMD; })();
     const cancelExport = () => { cancel = true; stop.abort(); };
     window.cancelClaudePDF = cancelExport;
     const closedWindowCheck = setInterval(() => { if (out.closed) cancelExport(); }, 200);
+    progressRoot.querySelector('button').addEventListener('click',cancelExport);
+    const progressTimer=out.setInterval(refreshProgress,1000);
+    refreshProgress();
     function assertRunning() {
       if (cancel || out.closed) throw Error('Export canceled.');
     }
@@ -2045,6 +2157,9 @@ return self.ArtifactMD; })();
     status('Recovering conversation data and artifact versions…');
     const api = await readConversation(cfg, stop.signal);
     assertRunning();
+    expectedFromApi=api.model?.messages.length || 0;
+    apiState=api.model ? 'Recovered' : (cfg.dataSource==='dom'?'Disabled':(api.error || 'Unavailable'));
+    artifactCount=cfg.captureArtifacts ? (api.model ? (cfg.artifactVersions==='all' ? api.model.versions.length : api.model.latest.length) : null) : 0;
     const liveWidgets = collectLiveWidgets(api.model, cfg);
     // Scanning virtualized history can unmount a widget and reset its state.
     // Use the verified API branch while keeping these original frames mounted.
@@ -2053,6 +2168,7 @@ return self.ArtifactMD; })();
       title = safeText(api.data.name) || title; doc.title = `${title} - Claude`;
     }
     if (cfg.dataSource === 'api' && !api.model) throw Error(api.error);
+    status('Collecting and expanding conversation messages…','capture');
     async function expandOne(row) {
       if (!cfg.expand) return { complete: true, remaining: 0 };
       const startKey = rowIndex(row);
@@ -2210,8 +2326,10 @@ return self.ArtifactMD; })();
     apiVerified = recovery.verified;
     if (apiVerified) { total = api.model.messages.length; captureError = null; }
     else if (api.model && recovery.reason) { api.error = recovery.reason; api.model = null; }
-    if (!originals.size) { out.close(); throw Error('No messages could be recovered.'); }
-    status(`Laying out ${originals.size} messages…`);
+    if (!originals.size) throw Error('No messages could be recovered.');
+    apiState=apiVerified?'Verified':(cfg.dataSource==='dom'?'Disabled':(api.error || 'Not verified'));
+    artifactCount=cfg.captureArtifacts ? (api.model ? (cfg.artifactVersions==='all' ? api.model.versions.length : api.model.latest.length) : null) : 0;
+    status(`Laying out ${originals.size} messages…`,'layout');
     const base = doc.createElement('base'); base.href = location.href; doc.head.append(base);
     if (cfg.copySiteStyles) {
       for (const el of document.head.querySelectorAll('style,link[rel="stylesheet"]')) {
@@ -2285,7 +2403,9 @@ return self.ArtifactMD; })();
       }
       main.prepend(alert);
     }
-    status('Loading CSS, fonts, and images…');
+    diagnostics=warnings.join(' ') || 'No issues reported yet';
+    stylesState='Loading';
+    status('Loading CSS and fonts…','resources');
     const timeout = (promise, time) => Promise.race([promise, delay(time)]);
     const sheetLinks = [...doc.querySelectorAll('link[rel="stylesheet"]')];
     const sheetErrors = new Set();
@@ -2301,13 +2421,24 @@ return self.ArtifactMD; })();
     assertRunning();
     const frameProblems = cfg.captureArtifacts ? flattenFrames(main, doc, api.model) : [];
     const panelProblems = cfg.captureArtifacts && !api.model ? captureArtifactPanel(doc, main) : [];
+    stylesState=sheetErrors.size+' failed / '+pendingStylesheets+' pending stylesheets; '+failedFonts+' failed fonts';
+    status('Rendering recovered artifacts…','artifacts');
     const artifactResults = cfg.captureArtifacts
-      ? await renderArtifacts(doc, main, api.model, cfg, stop.signal, status, liveWidgets) : [];
+      ? await renderArtifacts(doc, main, api.model, cfg, stop.signal, message=>{
+          const match=message.match(/^Preparing artifact (\d+)\/(\d+): (.*)$/);
+          if(match) {artifactDone=Number(match[1])-1;artifactCount=Number(match[2]);artifactName=match[3];}
+          status(message);
+        }, liveWidgets) : [];
+    artifactDone=artifactResults.filter(result=>result.id!==undefined).length;
+    artifactName='—';
     assertRunning();
     const layoutRepairs = repairNarrowPrintLayouts(doc, main);
     if (layoutRepairs && cfg.debug) log(`Reflowed ${layoutRepairs} narrow print blocks.`);
+    status('Waiting for document images…','images');
     const images = await settleImages(main, cfg, stop.signal);
     assertRunning();
+    refreshProgress();
+    status('Checking completeness and print layout…','finalize');
     const failedImages = images.failed;
     const pendingImages = images.pending;
     const inventoryVerified = !cfg.captureArtifacts || cfg.dataSource === 'dom' || apiVerified;
@@ -2375,7 +2506,15 @@ return self.ArtifactMD; })();
       note.textContent = 'Use Print / Save as PDF above to include the current widget state. Printing opens from the original conversation; the widget returns after the dialog closes.';
       toolbar.after(note);
     }
-    doc.getElementById('cp-status')?.remove();
+    diagnostics=[...warnings,...problems].join(' ') || 'No issues reported';
+    progressFinished=true;
+    status(isFull?'Document ready.':'Partial document ready; review diagnostics.','ready');
+    // Retain the summary above the preview, never inside the PDF.
+    progressRoot.querySelector('h2').textContent='Claude2PDF — Export summary';
+    progressRoot.querySelector('button').remove();
+    progressHost.style.cssText='all:initial!important;display:block!important;position:static!important;background:white!important;color:black!important;';
+    // Inline display!important must not defeat the print-only rule.
+    progressHost.style.removeProperty('display');
     out.focus();
     log({ ...report, options: undefined, expandedClicks: clicked,
       embeddedFrames: previews, embeddedFramesFrozen: frozenArtifacts, crossOriginFrames: inaccessibleArtifacts });
@@ -2386,10 +2525,16 @@ return self.ArtifactMD; })();
       embeddedFramesFrozen: frozenArtifacts, crossOriginFrames: inaccessibleArtifacts };
     } catch (error) {
       if (cancel || out.closed) { if (!out.closed) out.close(); return { canceled: true }; }
-      if (!out.closed) status('Export failed: ' + error.message);
+      if (!out.closed && !progressFinished) {
+        progressFailed=true; diagnostics=error.message;
+        status('Export failed: ' + error.message,'failed');
+        const button=progressRoot.querySelector('button');
+        if(button) {button.textContent='Close';button.addEventListener('click',()=>out.close(),{once:true});}
+      }
       throw error;
     } finally {
       clearInterval(closedWindowCheck);
+      try { out.clearInterval(progressTimer); } catch (_) {}
       stop.abort();
       if (window.cancelClaudePDF === cancelExport) delete window.cancelClaudePDF;
       delete window.__claudePdfLightMode;
