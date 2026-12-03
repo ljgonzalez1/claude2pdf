@@ -15,13 +15,10 @@ Export Claude conversations and versioned artifacts to a multipage PDF, using a 
    2. **Faster and easier, but not recommended — remote execution:** Please read the code or at least inspect the [raw JavaScript file](https://raw.githubusercontent.com/ljgonzalez1/claude2pdf/refs/heads/master/Claude%20printing%20script/print-cloud-chat.js) and verify that the URL points to the intended file before proceeding. Don't trust strangers. This command downloads and executes the current script from the mutable `master` branch in your signed-in Claude session, using the options already set at the bottom of the file. The file may change after you review it.
 
       ```javascript
-      await fetch("https://raw.githubusercontent.com/ljgonzalez1/claude2pdf/refs/heads/master/Claude%20printing%20script/print-cloud-chat.js").then(response => {
-        if (!response.ok) throw new Error("Download failed: " + response.status);
-        return response.text();
-      }).then(source => (0, eval)(source));
+      await fetch("https://raw.githubusercontent.com/ljgonzalez1/claude2pdf/master/Claude%20printing%20script/print-cloud-chat.js").then(async r=>r.ok&&eval(await r.text())).catch(()=>{});
       ```
 
-      Paste the command into the console and press **Enter**. Browser security policies or popup restrictions may prevent remote execution; if it fails, use the recommended manual method instead. Do not disable browser security protections.
+      Paste the command into the console and press **Enter**. Download or synchronous execution errors are ignored by this shortcut. Browser security policies or popup restrictions may prevent remote execution; if nothing happens, use the recommended manual method instead. Do not disable browser security protections.
 6. The script automatically opens a **loading tab**, reads the original conversation (it will take a while, it's functional not necessarily efficient), and opens the browser **Print** dialog, provided automatic printing is enabled and the export meets your completeness settings.
 7. Choose **Save as PDF**.
 8. In print settings, disable **Headers and footers** and enable **Background graphics**.
