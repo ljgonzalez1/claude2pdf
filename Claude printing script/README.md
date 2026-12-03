@@ -110,23 +110,8 @@ A printed PDF represents one static application state, including the visible dia
 
 The exporter saves artifact sources, not arbitrary binary uploads or generated DOCX/XLSX/PDF files: those remain referenced in the conversation. Browser print destination, headers and footers must be configured manually.
 
-## Development and tests
+## Standalone script
 
-The pasteable file includes a generated support block. Edit `src/artifact-core.cjs`, `src/artifact-browser.js` or the vendored renderer as appropriate, then rebuild. The remainder of `print-cloud-chat.js` is maintained directly.
-
-```sh
-node scripts/build.cjs
-node scripts/build.cjs --check
-node --check 'Claude printing script/print-cloud-chat.js'
-node --test tests/artifact-core.test.cjs tests/api.test.cjs
-```
-
-Browser tests need Chromium, `pdftotext` (Poppler), and the same pinned npm packages installed by `.github/workflows/test.yml`. They run without a Claude account. API/CDN routes use fixtures and locally served real Babel, React and Mermaid packages; the tests never access a live conversation.
-
-```sh
-node --test tests/expansion.test.cjs tests/artifacts.test.cjs
-```
-
-Set `CHROMIUM_PATH` when using an existing Chromium executable. GitHub Actions installs the test dependencies and runs reconstruction, archive, expansion, sandbox isolation, side-panel and actual PDF pagination checks.
+`print-cloud-chat.js` is the complete, directly editable console script. No build step, Node.js installation or additional repository files are required to run it. The optional rendering libraries described above are loaded only when needed.
 
 See [third-party notices](../THIRD_PARTY_NOTICES.md) for the bundled Markdown renderer's MIT license and design references.
